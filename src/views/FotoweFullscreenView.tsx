@@ -272,6 +272,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     let isLoadingList = true;
     let listError = '';
     let savedSig: string | null = null;
+    let hasUnsavedChanges = false;
     let busy = '';
     let thT = 0;
     let hsz = 1;
@@ -793,6 +794,40 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       });
     }
 
+    function compressImageToJpegBlob(
+      img: HTMLImageElement,
+      maxDim = 1600,
+      quality = 0.85
+    ): Promise<Blob | null> {
+      return new Promise((resolve) => {
+        try {
+          const nw = img.naturalWidth || img.width || 0;
+          const nh = img.naturalHeight || img.height || 0;
+          if (!nw || !nh) {
+            resolve(null);
+            return;
+          }
+          const scale = Math.min(1, maxDim / Math.max(nw, nh));
+          const tw = Math.max(1, Math.round(nw * scale));
+          const th = Math.max(1, Math.round(nh * scale));
+          const c = document.createElement('canvas');
+          c.width = tw;
+          c.height = th;
+          const g = c.getContext('2d');
+          if (!g) {
+            resolve(null);
+            return;
+          }
+          g.fillStyle = '#ffffff';
+          g.fillRect(0, 0, tw, th);
+          g.drawImage(img, 0, 0, tw, th);
+          c.toBlob((bl) => resolve(bl), 'image/jpeg', quality);
+        } catch {
+          resolve(null);
+        }
+      });
+    }
+
     function ensureBlobUpload(blob: Blob, name: string): Promise<UploadedFotowePhoto> {
       const existing = blobUploadMap.get(blob);
       if (existing) return existing;
@@ -811,12 +846,22 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       return promise;
     }
 
-    function applyUploadMetadataToAllMatchingSlots(blob: Blob, uploaded: UploadedFotowePhoto) {
-      if (!proj) return;
+    function applyUploadMetadataToAllMatchingSlots(
+      source: { blob?: Blob | null; img?: HTMLImageElement | null; dataUrl?: string | null },
+      uploaded: UploadedFotowePhoto,
+      targetProj?: ProjectData | null
+    ) {
+      const scopeProj = targetProj || proj;
+      if (!scopeProj) return;
       const permanentUrl = uploaded.url || uploaded.file_url || uploaded.cors_url || null;
-      proj.artboards.forEach((b) => {
+      scopeProj.artboards.forEach((b) => {
         b.slots.forEach((s) => {
-          if (s && s.blob === blob) {
+          if (!s) return;
+          const slotUrl = s.photoUrl || s.imageUrl || s.src || null;
+          const matchesBlob = Boolean(source.blob && s.blob === source.blob);
+          const matchesImg = Boolean(source.img && s.img === source.img);
+          const matchesData = Boolean(source.dataUrl && slotUrl === source.dataUrl);
+          if (matchesBlob || matchesImg || matchesData) {
             s.photoId = uploaded.photo_id || s.photoId || null;
             s.photoUrl = permanentUrl;
             s.imageUrl = permanentUrl;
@@ -908,7 +953,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       placedBlobs.forEach(({ blob, name }) => {
         ensureBlobUpload(blob, name)
           .then((uploaded) => {
-            if (!disposed) applyUploadMetadataToAllMatchingSlots(blob, uploaded);
+            if (!disposed) applyUploadMetadataToAllMatchingSlots({ blob }, uploaded);
           })
           .catch(() => {
             // saveProject() will retry upload cleanly before committing
@@ -1637,7 +1682,14 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           const urlKey = x?.photoUrl || x?.imageUrl || x?.src || '';
           a.push(
             x && (x.img || urlKey)
-              ? [x.name, sz, urlKey, Number(x.z.toFixed(5)), Number(x.ox.toFixed(5)), Number(x.oy.toFixed(5))].join('|')
+              ? [
+                  x.name,
+                  sz,
+                  urlKey,
+                  Number((x.z ?? 1).toFixed(5)),
+                  Number((x.ox ?? 0).toFixed(5)),
+                  Number((x.oy ?? 0).toFixed(5)),
+                ].join('|')
               : '-'
           );
         });
@@ -1650,10 +1702,12 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       const el = $('svs');
       if (!el || !proj) return;
       if (!proj.canEdit) {
+        hasUnsavedChanges = false;
         el.textContent = 'Mode Baca Saja';
         return;
       }
       const isClean = proj.isRemotePersisted && savedSig !== null && savedSig === sig();
+      hasUnsavedChanges = !isClean;
       if (isClean) {
         dirtyProjects.delete(String(proj.id));
       } else {
@@ -1664,8 +1718,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         busy ||
         (!proj.isRemotePersisted || savedSig === null
           ? 'Belum tersimpan'
-          : isClean
-          ? 'Tersimpan'
+          : !hasUnsavedChanges
+          ? 'Semua perubahan tersimpan'
           : 'Ada perubahan belum disimpan');
     }
 
@@ -1760,25 +1814,89 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
     async function ensureAllSlotsUploaded(targetProj: ProjectData): Promise<void> {
       const uploadsToWait: Array<Promise<void>> = [];
+      const inFlightImgUploads = new Map<HTMLImageElement, Promise<void>>();
+      const inFlightDataUploads = new Map<string, Promise<void>>();
+
       for (const b of targetProj.artboards) {
         for (const s of b.slots) {
-          const existingUrl = s?.photoUrl || s?.imageUrl || s?.src || null;
-          if (s && s.img && !isRemotePhotoUrl(existingUrl) && s.blob) {
-            const p = ensureBlobUpload(s.blob, s.name || 'foto.jpg').then((uploaded) => {
-              const permanentUrl = uploaded.url || uploaded.file_url || uploaded.cors_url || null;
-              s.photoId = uploaded.photo_id || s.photoId || null;
-              s.photoUrl = permanentUrl;
-              s.imageUrl = permanentUrl;
-              s.src = permanentUrl;
-              s.corsUrl = uploaded.cors_url || permanentUrl;
-              s.thumbUrl = uploaded.thumb_url || permanentUrl;
-              s.fileSize = uploaded.file_size || s.fileSize;
-              applyUploadMetadataToAllMatchingSlots(s.blob!, uploaded);
-            });
-            uploadsToWait.push(p);
+          if (!s) continue;
+          const existingUrl = s.photoUrl || s.imageUrl || s.src || null;
+          if (isRemotePhotoUrl(existingUrl)) continue;
+
+          const isDataUrl = typeof existingUrl === 'string' && existingUrl.startsWith('data:image/');
+          if (!s.img && !s.blob && !isDataUrl) continue;
+
+          if (s.img && inFlightImgUploads.has(s.img)) {
+            uploadsToWait.push(inFlightImgUploads.get(s.img)!);
+            continue;
           }
+          if (isDataUrl && existingUrl && inFlightDataUploads.has(existingUrl)) {
+            uploadsToWait.push(inFlightDataUploads.get(existingUrl)!);
+            continue;
+          }
+
+          const task = (async () => {
+            let uploadBlob: Blob | null = s.blob || null;
+            const origBlob = s.blob || null;
+            const origImg = s.img || null;
+            const origDataUrl = isDataUrl ? existingUrl : null;
+
+            // Compress large raw images or convert base64 data:image/* to JPEG 0.85 so payload stays < 1.5 MB
+            if (origImg) {
+              const nw = origImg.naturalWidth || origImg.width || 0;
+              const nh = origImg.naturalHeight || origImg.height || 0;
+              const needsCompression =
+                !uploadBlob ||
+                Boolean(origDataUrl) ||
+                uploadBlob.size > 400 * 1024 ||
+                nw > 1600 ||
+                nh > 1600;
+              if (needsCompression) {
+                const compressed = await compressImageToJpegBlob(origImg, 1600, 0.85);
+                if (compressed && (!uploadBlob || compressed.size < uploadBlob.size || Boolean(origDataUrl))) {
+                  uploadBlob = compressed;
+                  s.blob = compressed;
+                  s.fileSize = compressed.size;
+                }
+              }
+            } else if (origDataUrl && !uploadBlob) {
+              try {
+                const fetched = await fetch(origDataUrl);
+                uploadBlob = await fetched.blob();
+              } catch {
+                uploadBlob = null;
+              }
+            }
+
+            if (!uploadBlob) return;
+
+            const uploadName = (s.name || 'foto.jpg').replace(/\.png$/i, '.jpg');
+            const uploaded = await ensureBlobUpload(uploadBlob, uploadName);
+            const permanentUrl = uploaded.url || uploaded.file_url || uploaded.cors_url || null;
+            s.photoId = uploaded.photo_id || s.photoId || null;
+            s.photoUrl = permanentUrl;
+            s.imageUrl = permanentUrl;
+            s.src = permanentUrl;
+            s.corsUrl = uploaded.cors_url || permanentUrl;
+            s.thumbUrl = uploaded.thumb_url || permanentUrl;
+            s.fileSize = uploaded.file_size || uploadBlob.size;
+
+            applyUploadMetadataToAllMatchingSlots(
+              { blob: origBlob || uploadBlob, img: origImg, dataUrl: origDataUrl },
+              uploaded,
+              targetProj
+            );
+            if (origBlob && origBlob !== uploadBlob) {
+              applyUploadMetadataToAllMatchingSlots({ blob: uploadBlob }, uploaded, targetProj);
+            }
+          })();
+
+          if (s.img) inFlightImgUploads.set(s.img, task);
+          if (isDataUrl && existingUrl) inFlightDataUploads.set(existingUrl, task);
+          uploadsToWait.push(task);
         }
       }
+
       if (uploadsToWait.length > 0) {
         await Promise.all(uploadsToWait);
       }
@@ -1797,11 +1915,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               slot_index: idx,
               photo_id: s.photoId ?? null,
               photo_url: resolvedUrl,
-              photoUrl: resolvedUrl,
-              imageUrl: resolvedUrl,
-              image_url: resolvedUrl,
-              url: resolvedUrl,
-              src: resolvedUrl,
               cors_url: s.corsUrl ?? resolvedUrl,
               thumb_url: s.thumbUrl ?? resolvedUrl,
               name: s.name || 'foto.jpg',
@@ -1809,9 +1922,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               z: s.z,
               ox: s.ox,
               oy: s.oy,
-              zoom: s.z,
-              offset_x: s.ox,
-              offset_y: s.oy,
               status: 'filled',
             });
           } else {
@@ -1819,11 +1929,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               slot_index: idx,
               photo_id: null,
               photo_url: null,
-              photoUrl: null,
-              imageUrl: null,
-              image_url: null,
-              url: null,
-              src: null,
               cors_url: null,
               thumb_url: null,
               name: '',
@@ -1831,9 +1936,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               z: 1,
               ox: 0,
               oy: 0,
-              zoom: 1,
-              offset_x: 0,
-              offset_y: 0,
               status: 'empty',
             });
           }
@@ -1842,11 +1944,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           id: b.id,
           name: b.name,
           t: b.t,
-          template: b.t,
           s: b.s,
-          size_index: b.s,
           a: b.a,
-          active_slot: b.a,
           slots: mappedSlots,
         };
       });
@@ -1875,10 +1974,18 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         .filter((p) => p.permission === 'editor' && p.user_email)
         .map((p) => p.user_email.toLowerCase());
       const currentProjectId = getActiveProjectId(targetProj);
+      const canvasJsonString = JSON.stringify({
+        paperSize,
+        dpi: targetProj.dpi,
+        colorMode,
+        color_mode: colorMode,
+        artboards: artboardsPayload,
+      });
 
       return {
         id: currentProjectId || 0,
         project_id: currentProjectId || 0,
+        title: targetProj.name,
         name: targetProj.name,
         explicit_save: true,
         W: widthPx,
@@ -1899,21 +2006,15 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           paperSize,
           dpi: targetProj.dpi,
         },
-        pages: artboardsPayload,
-        thumbnail: coverData,
         color: colorMode,
         colorMode,
         color_mode: colorMode,
+        paper_size: paperSize,
         paperSize,
-        canvas_json: {
-          colorMode,
-          color_mode: colorMode,
-          paperSize,
-          dpi: targetProj.dpi,
-          artboards: artboardsPayload,
-        },
+        artboard_count: artboardsPayload.length,
+        canvas_json: canvasJsonString,
         active: targetProj.active,
-        thumbnail_data: coverData,
+        thumbnail_url: coverData || targetProj.thumbnailUrl || null,
         artboards: artboardsPayload,
         permissions: targetProj.permissions || [],
         isRemotePersisted: targetProj.isRemotePersisted,
@@ -1976,19 +2077,23 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           status();
 
           try {
-            const sg = sig();
             const payload = await buildSavePayload(targetProj);
+            // Capture signature AFTER uploads/compression settle so permanent URLs match cleanly
+            const postUploadSig = sig();
             const resSummary = await fotoweApi.saveProject(payload);
             applySavedProjectResult(targetProj, prevLocalId, resSummary);
             lastSucceeded = true;
 
             if (!disposed && proj && proj === targetProj) {
               busy = '';
-              savedSig = sg;
+              if (sig() === postUploadSig) {
+                savedSig = postUploadSig;
+                hasUnsavedChanges = false;
+              }
               setSaveBarLoading(false);
               status();
               if (manual && !opts?.suppressToast && !trailingSaveRequested) {
-                toast('Project tersimpan.');
+                toast('Tersimpan di Cloud.');
               }
             }
           } catch (err: any) {
@@ -2038,10 +2143,13 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           const prevLocalId = item.id;
           try {
             const payload = await buildSavePayload(item);
+            const postUploadSig = proj === item ? sig() : null;
             const resSummary = await fotoweApi.saveProject(payload);
             applySavedProjectResult(item, prevLocalId, resSummary);
-            if (proj === item) {
-              savedSig = sig();
+            if (proj === item && postUploadSig && sig() === postUploadSig) {
+              savedSig = postUploadSig;
+              hasUnsavedChanges = false;
+              status();
             }
             savedCount++;
           } catch {
@@ -2250,8 +2358,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         proj = hydrated;
         activeProjectId = normalizeWireProjectId(dbProjectId);
         persistLastActiveProjectId(dbProjectId);
-        useAb(Math.min(hydrated.active, hydrated.artboards.length - 1));
-        savedSig = sig();
+        useAb(0);
 
         if (window.location.hash.slice(1) === 'editor') route();
         else window.location.hash = 'editor';
@@ -2260,6 +2367,12 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         setup();
         ui();
         renderStrip();
+        frame();
+
+        // Set baseline savedSig AFTER initial setup/clamp/frame so status immediately reads saved
+        savedSig = sig();
+        hasUnsavedChanges = false;
+        status();
         kick();
 
         if (missingCount > 0) {
