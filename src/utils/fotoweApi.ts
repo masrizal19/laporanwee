@@ -46,6 +46,34 @@ export interface FotowePermissionEntry {
   permission: 'viewer' | 'editor';
 }
 
+export interface FotoweCurrentUser {
+  id: number;
+  email: string;
+  name: string;
+  full_name: string;
+}
+
+export function getCurrentFotoweUser(override?: Partial<FotoweCurrentUser> | null): FotoweCurrentUser {
+  let stored: any = null;
+  try {
+    const raw = localStorage.getItem('laporanwee_user') || localStorage.getItem('user');
+    stored = raw ? JSON.parse(raw) : null;
+  } catch {
+    stored = null;
+  }
+  const id = Number(override?.id ?? stored?.id ?? stored?.user_id ?? 0) || 0;
+  const email = String(override?.email ?? stored?.email ?? '').trim();
+  const fullName = String(
+    override?.full_name ?? override?.name ?? stored?.full_name ?? stored?.name ?? ''
+  ).trim();
+  return {
+    id,
+    email,
+    name: fullName,
+    full_name: fullName,
+  };
+}
+
 export interface FotoweSlotPayload {
   slot_index: number;
   photo_id?: number | null;
@@ -53,6 +81,7 @@ export interface FotoweSlotPayload {
   photoUrl?: string | null;
   imageUrl?: string | null;
   image_url?: string | null;
+  image?: string | { url?: string; src?: string } | null;
   url?: string | null;
   src?: string | null;
   cors_url?: string | null;
@@ -62,6 +91,9 @@ export interface FotoweSlotPayload {
   z: number;
   ox: number;
   oy: number;
+  scale?: number;
+  offsetX?: number;
+  offsetY?: number;
   zoom?: number;
   offset_x?: number;
   offset_y?: number;
@@ -97,7 +129,9 @@ export interface FotoweProjectSummary {
   visibility?: 'workspace' | 'private';
   version?: number;
   owner_user_id: number;
+  user_id?: number;
   owner_name: string;
+  author_name?: string;
   owner_email: string;
   is_owner: boolean;
   is_admin?: boolean;
@@ -129,14 +163,18 @@ export interface UploadedFotowePhoto {
   height: number;
 }
 
-function authHeaders(extra?: Record<string, string>): Record<string, string> {
+function authHeaders(extra?: Record<string, string>, emailOverride?: string): Record<string, string> {
   const token = getActiveToken();
+  const userEmail = (emailOverride || getCurrentFotoweUser().email || '').trim();
   const headers: Record<string, string> = {
     Accept: 'application/json',
     ...extra,
   };
   if (token) {
     headers.Authorization = `Bearer ${token}`;
+  }
+  if (userEmail) {
+    headers['X-Admin-Email'] = userEmail;
   }
   return headers;
 }
@@ -275,17 +313,62 @@ function parseArrayLike(input: unknown): any[] | null {
 
 function extractSlotUrl(q: any): string | null {
   if (!q || typeof q !== 'object') return null;
+  const nestedImg =
+    q.image && typeof q.image === 'object'
+      ? q.image.url ?? q.image.src ?? q.image.imageUrl ?? q.image.photo_url ?? null
+      : typeof q.image === 'string'
+      ? q.image
+      : null;
   const raw =
     q.photo_url ??
     q.photoUrl ??
     q.imageUrl ??
     q.image_url ??
+    nestedImg ??
     q.file_url ??
     q.url ??
     q.src ??
+    q.previewUrl ??
     q.thumb_url ??
     null;
   return normalizeAssetUrl(raw);
+}
+
+function extractSlotsCollection(slotsInput: unknown): any[] | null {
+  const arr = parseArrayLike(slotsInput);
+  if (arr) return arr;
+  const obj = parseJsonObject(slotsInput);
+  if (obj) {
+    return Object.entries(obj).map(([k, val]) => {
+      if (val && typeof val === 'object' && !Array.isArray(val) && (val as any).slot_index === undefined) {
+        const numericKey = /^\d+$/.test(k) ? Number(k) : undefined;
+        return numericKey !== undefined ? { ...(val as any), slot_index: numericKey } : val;
+      }
+      return val;
+    });
+  }
+  return null;
+}
+
+function countFilledSlotsInArtboards(artboardsArr: any[]): { count: number; hasSlotData: boolean } {
+  let count = 0;
+  let hasSlotData = false;
+  for (const ab of artboardsArr) {
+    const slots = extractSlotsCollection(ab?.slots);
+    if (slots) {
+      hasSlotData = true;
+      for (const sl of slots) {
+        if (!sl || typeof sl !== 'object') continue;
+        const url = extractSlotUrl(sl);
+        const hasPhotoId = sl.photo_id != null && Number(sl.photo_id) > 0;
+        const hasFilledImg = Boolean(url || hasPhotoId);
+        if (hasFilledImg && sl.status !== 'empty') {
+          count++;
+        }
+      }
+    }
+  }
+  return { count, hasSlotData };
 }
 
 function extractArtboardsArray(raw: any, envelope?: any): any[] {
@@ -294,7 +377,7 @@ function extractArtboardsArray(raw: any, envelope?: any): any[] {
   const envDataCanvas = parseJsonObject(envelope?.data?.canvas_json);
   const envCanvas = parseJsonObject(envelope?.canvas_json);
 
-  // Check parsed canvas_json.artboards first, then project.artboards; always keep the fullest array
+  // Check parsed canvas_json.artboards first, then project.artboards; score by length and filled photos
   const candidates = [
     rawCanvas?.artboards,
     envProjCanvas?.artboards,
@@ -317,10 +400,16 @@ function extractArtboardsArray(raw: any, envelope?: any): any[] {
   ];
 
   let bestArr: any[] | null = null;
+  let bestScore = -1;
   for (const cand of candidates) {
     const arr = parseArrayLike(cand);
-    if (arr && arr.length > 0 && (!bestArr || arr.length > bestArr.length)) {
-      bestArr = arr;
+    if (arr && arr.length > 0) {
+      const { count } = countFilledSlotsInArtboards(arr);
+      const score = arr.length * 10000 + count;
+      if (score > bestScore) {
+        bestScore = score;
+        bestArr = arr;
+      }
     }
   }
   if (bestArr) return bestArr;
@@ -332,28 +421,69 @@ function extractArtboardsArray(raw: any, envelope?: any): any[] {
   return [];
 }
 
-function countFilledSlotsInArtboards(artboardsArr: any[]): { count: number; hasSlotData: boolean } {
-  let count = 0;
-  let hasSlotData = false;
-  for (const ab of artboardsArr) {
-    const slots = parseArrayLike(ab?.slots);
-    if (slots) {
-      hasSlotData = true;
-      for (const sl of slots) {
-        if (!sl || typeof sl !== 'object') continue;
-        const url = extractSlotUrl(sl);
-        const hasPhotoId = sl.photo_id != null && Number(sl.photo_id) > 0;
-        const hasFilledImg = Boolean(url || hasPhotoId);
-        if (hasFilledImg && sl.status !== 'empty') {
-          count++;
-        }
-      }
-    }
-  }
-  return { count, hasSlotData };
+export function resolveProjectAccess(
+  raw: any,
+  userOverride?: Partial<FotoweCurrentUser> | null
+): {
+  isAdmin: boolean;
+  isOwner: boolean;
+  canEdit: boolean;
+  canDelete: boolean;
+  canManagePermissions: boolean;
+  accessRole: FotoweProjectSummary['access_role'];
+} {
+  const currentUser = getCurrentFotoweUser(userOverride);
+  const currentEmailLower = currentUser.email.toLowerCase();
+  const currentNameLower = (currentUser.full_name || currentUser.name).toLowerCase();
+
+  const isAdmin =
+    currentEmailLower === 'rizalsaragih498@gmail.com' ||
+    raw?.is_admin === true ||
+    raw?.is_admin === 1 ||
+    raw?.is_admin === '1';
+
+  const ownerId = Number(raw?.owner_user_id ?? raw?.user_id ?? 0) || 0;
+  const ownerEmailLower = String(raw?.owner_email ?? raw?.user_email ?? raw?.email ?? '').trim().toLowerCase();
+  const ownerNameLower = String(raw?.author_name ?? raw?.owner_name ?? raw?.user_name ?? '').trim().toLowerCase();
+
+  const hasServerOwnerFlag = raw?.is_owner !== undefined && raw?.is_owner !== null;
+  const serverIsOwner =
+    raw?.is_owner === true || raw?.is_owner === 1 || raw?.is_owner === '1' || raw?.is_owner === 'true';
+  const idMatches = ownerId > 0 && currentUser.id > 0 && ownerId === currentUser.id;
+  const emailMatches = Boolean(ownerEmailLower && currentEmailLower && ownerEmailLower === currentEmailLower);
+  const nameMatches = Boolean(ownerNameLower && currentNameLower && ownerNameLower === currentNameLower);
+
+  const isOwner =
+    serverIsOwner ||
+    idMatches ||
+    emailMatches ||
+    nameMatches ||
+    (!hasServerOwnerFlag && ownerId === 0 && !ownerEmailLower && !ownerNameLower);
+
+  const serverCanEdit =
+    raw?.can_edit === true || raw?.can_edit === 1 || raw?.can_edit === '1' || raw?.can_edit === 'true';
+  const serverCanDelete =
+    raw?.can_delete === true || raw?.can_delete === 1 || raw?.can_delete === '1' || raw?.can_delete === 'true';
+
+  const canEdit = isAdmin || isOwner || serverCanEdit;
+  const canDelete = isAdmin || isOwner || serverCanDelete;
+  const canManagePermissions = isAdmin || isOwner || Boolean(raw?.can_manage_permissions);
+  const accessRole: FotoweProjectSummary['access_role'] = isOwner
+    ? 'owner'
+    : isAdmin
+    ? 'admin'
+    : canEdit
+    ? 'editor'
+    : 'viewer';
+
+  return { isAdmin, isOwner, canEdit, canDelete, canManagePermissions, accessRole };
 }
 
-function normalizeProjectSummary(raw: any, envelope?: any): FotoweProjectSummary {
+function normalizeProjectSummary(
+  raw: any,
+  envelope?: any,
+  userOverride?: Partial<FotoweCurrentUser> | null
+): FotoweProjectSummary {
   const artboardsArr = extractArtboardsArray(raw, envelope);
   const { count: computedPhotos, hasSlotData } = countFilledSlotsInArtboards(artboardsArr);
 
@@ -374,20 +504,16 @@ function normalizeProjectSummary(raw: any, envelope?: any): FotoweProjectSummary
     if (!Number.isNaN(parsed)) savedTs = parsed;
   }
 
-  const isOwner = raw?.is_owner !== undefined ? Boolean(raw.is_owner) : true;
-  const isAdmin = Boolean(raw?.is_admin);
-  const canEdit = raw?.can_edit !== undefined ? Boolean(raw.can_edit) : isOwner || isAdmin;
-  const canDelete = raw?.can_delete !== undefined ? Boolean(raw.can_delete) : isOwner || isAdmin;
-  const canManagePermissions =
-    raw?.can_manage_permissions !== undefined ? Boolean(raw.can_manage_permissions) : isOwner || isAdmin;
-  const accessRole: FotoweProjectSummary['access_role'] =
-    raw?.access_role || (isAdmin ? 'admin' : isOwner ? 'owner' : canEdit ? 'editor' : 'viewer');
+  const access = resolveProjectAccess(raw, userOverride);
 
   const rawName = String(raw?.name ?? raw?.title ?? '').trim();
   const resolvedColorMode = resolveColorMode(raw, envelope);
   const rawCanvas = parseJsonObject(raw?.canvas_json) ?? parseJsonObject(envelope?.project?.canvas_json);
   const resolvedDpi = Number(raw?.dpi ?? rawCanvas?.dpi) > 0 ? Number(raw?.dpi ?? rawCanvas?.dpi) : 300;
   const paperSize = String(raw?.paperSize ?? raw?.paper_size ?? rawCanvas?.paperSize ?? '').trim() || undefined;
+  const ownerId = Number(raw?.owner_user_id ?? raw?.user_id ?? 0) || 0;
+  const ownerName = String(raw?.owner_name ?? raw?.author_name ?? raw?.user_name ?? 'Anda');
+  const ownerEmail = String(raw?.owner_email ?? raw?.user_email ?? raw?.email ?? '');
 
   return {
     id: String(raw?.id ?? raw?.project_id ?? ''),
@@ -417,29 +543,35 @@ function normalizeProjectSummary(raw: any, envelope?: any): FotoweProjectSummary
     thumbnail_url: normalizeAssetUrl(raw?.thumbnail_url ?? raw?.thumbnail ?? null),
     visibility: raw?.visibility === 'private' ? 'private' : 'workspace',
     version: typeof raw?.version === 'number' ? raw.version : 1,
-    owner_user_id: Number(raw?.owner_user_id ?? raw?.user_id ?? 0) || 0,
-    owner_name: String(raw?.owner_name ?? raw?.user_name ?? 'Anda'),
-    owner_email: String(raw?.owner_email ?? raw?.user_email ?? ''),
-    is_owner: isOwner,
-    is_admin: isAdmin,
-    can_edit: canEdit,
-    can_delete: canDelete,
-    can_manage_permissions: canManagePermissions,
-    access_role: accessRole,
+    owner_user_id: ownerId,
+    user_id: ownerId,
+    owner_name: ownerName,
+    author_name: String(raw?.author_name ?? ownerName),
+    owner_email: ownerEmail,
+    is_owner: access.isOwner,
+    is_admin: access.isAdmin,
+    can_edit: access.canEdit,
+    can_delete: access.canDelete,
+    can_manage_permissions: access.canManagePermissions,
+    access_role: access.accessRole,
     saved: savedTs,
     updated_at: typeof raw?.updated_at === 'string' ? raw.updated_at : undefined,
   };
 }
 
-function normalizeProjectDetail(raw: any, envelope?: any): FotoweProjectDetail {
-  const summary = normalizeProjectSummary(raw, envelope);
+function normalizeProjectDetail(
+  raw: any,
+  envelope?: any,
+  userOverride?: Partial<FotoweCurrentUser> | null
+): FotoweProjectDetail {
+  const summary = normalizeProjectSummary(raw, envelope, userOverride);
   const rawArtboards = extractArtboardsArray(raw, envelope);
 
   const fallbackPaper = summary.paperSize && ['2R', '3R', '4R', '5R', '6R', '8R', 'A4'].includes(summary.paperSize.toUpperCase())
     ? summary.paperSize.toUpperCase()
     : '4R';
   const artboards: FotoweArtboardPayload[] = rawArtboards.map((b: any, abIdx: number) => {
-    const rawSlots = parseArrayLike(b?.slots) || [];
+    const rawSlots = extractSlotsCollection(b?.slots) || [];
     const rawTpl = String(b?.t || b?.template || b?.template_code || fallbackPaper).trim().toUpperCase();
     return {
       id: String(b?.id || `ab_${abIdx + 1}`),
@@ -458,24 +590,12 @@ function normalizeProjectDetail(raw: any, envelope?: any): FotoweProjectDetail {
             ? Boolean(resolvedPhotoId || resolvedUrl)
             : Boolean((resolvedPhotoId || resolvedUrl) && q?.status !== 'empty');
 
-        const zoomVal =
-          typeof q?.z === 'number'
-            ? q.z
-            : typeof q?.zoom === 'number'
-            ? q.zoom
-            : Number(q?.z ?? q?.zoom ?? 1) || 1;
-        const oxVal =
-          typeof q?.ox === 'number'
-            ? q.ox
-            : typeof q?.offset_x === 'number'
-            ? q.offset_x
-            : Number(q?.ox ?? q?.offset_x ?? 0) || 0;
-        const oyVal =
-          typeof q?.oy === 'number'
-            ? q.oy
-            : typeof q?.offset_y === 'number'
-            ? q.offset_y
-            : Number(q?.oy ?? q?.offset_y ?? 0) || 0;
+        const rawZ = q?.z ?? q?.zoom ?? q?.scale;
+        const zoomVal = typeof rawZ === 'number' ? rawZ : Number(rawZ ?? 1) || 1;
+        const rawOx = q?.ox ?? q?.offset_x ?? q?.offsetX;
+        const oxVal = typeof rawOx === 'number' ? rawOx : Number(rawOx ?? 0) || 0;
+        const rawOy = q?.oy ?? q?.offset_y ?? q?.offsetY;
+        const oyVal = typeof rawOy === 'number' ? rawOy : Number(rawOy ?? 0) || 0;
 
         return {
           slot_index: typeof q?.slot_index === 'number' ? q.slot_index : Number(q?.slot_index ?? slotIdx),
@@ -493,6 +613,9 @@ function normalizeProjectDetail(raw: any, envelope?: any): FotoweProjectDetail {
           z: zoomVal,
           ox: oxVal,
           oy: oyVal,
+          scale: zoomVal,
+          offsetX: oxVal,
+          offsetY: oyVal,
           status: isFilled ? 'filled' : 'empty',
         };
       }),
@@ -611,6 +734,9 @@ async function fetchJsonWithFallback(
 export interface FotoweSaveProjectPayload {
   id: string | number;
   project_id?: string | number;
+  user_id?: number;
+  email?: string;
+  owner_name?: string;
   title?: string;
   name: string;
   explicit_save?: boolean;
@@ -667,16 +793,18 @@ function pickValidProjectId(...candidates: any[]): string | number {
 }
 
 export const fotoweApi = {
-  async listProjects(): Promise<FotoweProjectSummary[]> {
+  async listProjects(userOverride?: Partial<FotoweCurrentUser> | null): Promise<FotoweProjectSummary[]> {
+    const user = getCurrentFotoweUser(userOverride);
+    const emailQuery = user.email ? `?email=${encodeURIComponent(user.email)}` : '';
     const { json } = await fetchJsonWithFallback(
       [
-        `${FOTOWE_API_BASE}/read.php`,
-        `${FOTOWE_API_BASE}/projects/read.php`,
+        `${FOTOWE_API_BASE}/read.php${emailQuery}`,
+        `${FOTOWE_API_BASE}/projects/read.php${emailQuery}`,
       ],
       () => ({
         method: 'GET',
         cache: 'no-store',
-        headers: authHeaders(),
+        headers: authHeaders(undefined, user.email),
       })
     );
 
@@ -690,22 +818,29 @@ export const fotoweApi = {
       ? json.items
       : [];
 
-    return rawList.map((item: any) => normalizeProjectSummary(item)).filter((p: FotoweProjectSummary) => Boolean(p.id));
+    return rawList
+      .map((item: any) => normalizeProjectSummary(item, undefined, userOverride))
+      .filter((p: FotoweProjectSummary) => Boolean(p.id));
   },
 
-  async getProjectDetail(projectId: string): Promise<FotoweProjectDetail> {
+  async getProjectDetail(
+    projectId: string,
+    userOverride?: Partial<FotoweCurrentUser> | null
+  ): Promise<FotoweProjectDetail> {
+    const user = getCurrentFotoweUser(userOverride);
     const encodedId = encodeURIComponent(projectId);
+    const emailQuery = `&email=${encodeURIComponent(user.email || '')}`;
     const { json } = await fetchJsonWithFallback(
       [
-        `${FOTOWE_API_BASE}/read.php?id=${encodedId}`,
-        `${FOTOWE_API_BASE}/projects/detail.php?id=${encodedId}`,
-        `${FOTOWE_API_BASE}/projects/read.php?id=${encodedId}`,
-        `${FOTOWE_API_BASE}/detail.php?id=${encodedId}`,
+        `${FOTOWE_API_BASE}/read.php?id=${encodedId}${emailQuery}`,
+        `${FOTOWE_API_BASE}/projects/detail.php?id=${encodedId}${emailQuery}`,
+        `${FOTOWE_API_BASE}/projects/read.php?id=${encodedId}${emailQuery}`,
+        `${FOTOWE_API_BASE}/detail.php?id=${encodedId}${emailQuery}`,
       ],
       () => ({
         method: 'GET',
         cache: 'no-store',
-        headers: authHeaders(),
+        headers: authHeaders(undefined, user.email),
       })
     );
 
@@ -724,10 +859,14 @@ export const fotoweApi = {
       throw new Error('Detail project tidak ditemukan di server.');
     }
 
-    return normalizeProjectDetail(candidate, json);
+    return normalizeProjectDetail(candidate, json, userOverride);
   },
 
-  async saveProject(payload: FotoweSaveProjectPayload): Promise<FotoweProjectSummary> {
+  async saveProject(
+    payload: FotoweSaveProjectPayload,
+    userOverride?: Partial<FotoweCurrentUser> | null
+  ): Promise<FotoweProjectSummary> {
+    const user = getCurrentFotoweUser(userOverride);
     const { isRemotePersisted, isOwner, pages: _ignoredPages, thumbnail: _ignoredThumb, thumbnail_data: _ignoredThumbData, ...restPayload } = payload;
     const normalizedColorMode: FotoweColorMode =
       normalizeColorModeValue(payload.colorMode ?? payload.color_mode ?? payload.color) || 'rgb';
@@ -752,11 +891,20 @@ export const fotoweApi = {
     };
     const canvasJsonString = JSON.stringify(canvasJsonPayload);
 
+    const resolvedUserId = Number(payload.user_id ?? user.id ?? 0) || 0;
+    const resolvedEmail = String(payload.email ?? user.email ?? '').trim();
+    const resolvedOwnerName = String(
+      payload.owner_name ?? user.full_name ?? user.name ?? ''
+    ).trim();
+
     const buildWireBody = (thumbUrl: string | null) =>
       JSON.stringify({
         ...restPayload,
         id: safeWireId,
         project_id: safeWireId,
+        user_id: resolvedUserId,
+        email: resolvedEmail,
+        owner_name: resolvedOwnerName,
         title: payload.title || payload.name,
         name: payload.name,
         paper_size: paperSize,
@@ -1129,6 +1277,7 @@ export async function fetchPhotoBlobCorsSafe(urls: {
   }
 
   const token = getActiveToken();
+  const userEmail = getCurrentFotoweUser().email;
 
   for (const url of candidates) {
     const cached = remoteBlobCache.get(url);
@@ -1136,11 +1285,14 @@ export async function fetchPhotoBlobCorsSafe(urls: {
 
     try {
       const isApiProxy = url.includes('/api/fotowe/');
+      const reqHeaders: Record<string, string> = {};
+      if (isApiProxy && token) reqHeaders.Authorization = `Bearer ${token}`;
+      if (isApiProxy && userEmail) reqHeaders['X-Admin-Email'] = userEmail;
       const res = await fetch(url, {
         method: 'GET',
         mode: 'cors',
-        cache: 'force-cache',
-        headers: isApiProxy && token ? { Authorization: `Bearer ${token}` } : undefined,
+        cache: isApiProxy ? 'no-store' : 'default',
+        headers: Object.keys(reqHeaders).length > 0 ? reqHeaders : undefined,
       });
       if (res.ok) {
         const blob = await res.blob();
