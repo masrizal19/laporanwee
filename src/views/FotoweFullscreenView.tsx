@@ -4,10 +4,14 @@ import {
   fetchPhotoBlobCorsSafe,
   rememberPhotoBlob,
   formatFotoweError,
+  migrateIndexedDbProjects,
+  normalizeColorModeValue,
   FotoweArtboardPayload,
+  FotoweColorMode,
   FotowePermissionEntry,
   FotoweProjectDetail,
   FotoweProjectSummary,
+  FotoweSaveProjectPayload,
   FotoweSlotPayload,
   UploadedFotowePhoto,
 } from '../utils/fotoweApi';
@@ -132,7 +136,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       id: string;
       name: string;
       dpi: number;
-      color: 'rgb' | 'gray';
+      colorMode: FotoweColorMode;
       active: number;
       artboards: Artboard[];
       saved?: number;
@@ -278,6 +282,35 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     // Sequential save queue lock per editor session so createProject never runs twice concurrently
     let activeSavePromise: Promise<void> | null = null;
     let trailingSaveRequested = false;
+    // Unsaved projects edited during this session (for sequential Save All)
+    const dirtyProjects = new Map<string, ProjectData>();
+    let isBatchSaving = false;
+
+    function getLastProjectStorageKey(): string {
+      const slug = String(scopeIdentityRef.current || 'anon')
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, '_');
+      return `fotowe_last_project_${slug}`;
+    }
+
+    function persistLastActiveProjectId(pid: string | number | null | undefined) {
+      try {
+        const clean = String(pid ?? '').trim();
+        if (clean && clean !== '0') {
+          sessionStorage.setItem(getLastProjectStorageKey(), clean);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    function readLastActiveProjectId(): string {
+      try {
+        return String(sessionStorage.getItem(getLastProjectStorageKey()) || '').trim();
+      } catch {
+        return '';
+      }
+    }
 
     function uid(): string {
       return 'ftw_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36);
@@ -375,6 +408,18 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         svBtn.disabled = loading || !canModify();
       }
     }
+    function updateSaveAllButton() {
+      if (disposed) return;
+      const btn = $('pjSaveAll') as HTMLButtonElement | null;
+      if (!btn) return;
+      const count = dirtyProjects.size;
+      btn.textContent = isBatchSaving
+        ? 'Menyimpan Semua…'
+        : count > 0
+        ? `Save All (${count})`
+        : 'Save All';
+      btn.disabled = isBatchSaving || isLoadingList;
+    }
     function setHomeBarLoading(loading: boolean) {
       if (disposed) return;
       const bar = $('pjLoadingBar');
@@ -384,6 +429,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         refBtn.disabled = loading;
         refBtn.textContent = loading ? 'Memuat…' : 'Segarkan';
       }
+      updateSaveAllButton();
     }
 
     /* ---- Home rendering ---- */
@@ -501,13 +547,17 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       h: number,
       v: { dw: number; dh: number; ox: number; oy: number },
       a: number,
-      sc: number
+      sc: number,
+      isGrayscale?: boolean
     ) {
       g.save();
       g.beginPath();
       g.rect(x, y, w, h);
       g.clip();
       g.globalAlpha = a;
+      if (isGrayscale) {
+        g.filter = 'grayscale(100%)';
+      }
       if (sc !== 1) {
         const mx = x + w / 2;
         const my = y + h / 2;
@@ -538,10 +588,15 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       W: number,
       H: number,
       now: number,
-      abx?: Artboard
+      abx?: Artboard,
+      isGrayscaleOverride?: boolean
     ) {
       const L = abx ? layout(P[abx.t], S[abx.s]) : cur();
       const gs = abx ? (i: number) => abx.slots[i] || blank() : sl;
+      const isGrayMode =
+        isGrayscaleOverride !== undefined
+          ? isGrayscaleOverride
+          : Boolean(proj && proj.colorMode === 'grayscale');
       g.fillStyle = '#fff';
       g.fillRect(0, 0, W, H);
       g.imageSmoothingEnabled = true;
@@ -573,7 +628,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               sc = 0.9 + 0.1 * back(p);
             }
           }
-          paint(g, s.img, x, y, w, h, view(s, w, h, pv), a, sc);
+          paint(g, s.img, x, y, w, h, view(s, w, h, pv), a, sc, isGrayMode);
         } else if (pv) {
           g.fillStyle = '#f1f2f6';
           g.fillRect(x, y, w, h);
@@ -625,7 +680,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             q[3],
             view({ img: o.img, name: '', status: 'filled', blob: null, z: o.z, ox: o.ox, oy: o.oy }, q[2], q[3], false),
             1 - p,
-            1 - 0.05 * p
+            1 - 0.05 * p,
+            isGrayMode
           );
         });
       }
@@ -693,6 +749,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           });
         }
       }
+      $('editor').classList.toggle('gray', proj.colorMode === 'grayscale');
       $('ft').textContent = `Template ${st.t}${editable ? '' : ' · Mode Baca Saja'}`;
       $('inf').innerHTML =
         `<dt>Project</dt><dd>${esc(proj.name)}</dd>` +
@@ -701,7 +758,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           proj.isOwner ? 'Pemilik' : proj.accessRole === 'admin' ? 'Admin' : proj.canEdit ? 'Editor' : 'Hanya Lihat'
         )}</dd>` +
         `<dt>Artboard</dt><dd>${proj.active + 1} / ${proj.artboards.length} · ${esc(ab.name)}</dd>` +
-        `<dt>Output</dt><dd>${proj.dpi} DPI · ${proj.color === 'gray' ? 'Grayscale' : 'RGB'}</dd>` +
+        `<dt>Output</dt><dd>${proj.dpi} DPI · ${proj.colorMode === 'grayscale' ? 'GRAYSCALE' : 'RGB'}</dd>` +
         `<dt>Template</dt><dd>${st.t}</dd>` +
         `<dt>Kertas</dt><dd>${p.d} (${fmt(p.w)} × ${fmt(p.h)} mm)</dd>` +
         `<dt>Foto</dt><dd>${S[st.s].l}${L.rot ? ' (diputar)' : ''}</dd>` +
@@ -1063,8 +1120,15 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       o.width = W;
       o.height = H;
       const g = o.getContext('2d')!;
-      draw(g, k, false, W, H, 0, a);
-      if (proj!.color === 'gray') gray(g, W, H);
+      const isGrayMode = proj!.colorMode === 'grayscale';
+      draw(g, k, false, W, H, 0, a, isGrayMode);
+      if (isGrayMode) {
+        try {
+          gray(g, W, H);
+        } catch {
+          // Canvas already painted with grayscale(100%) filter if cross-origin image tainted
+        }
+      }
       const ppm = Math.round(proj!.dpi / 0.0254);
       return new Promise((res, rej) => {
         o.toBlob(async (bl) => {
@@ -1565,7 +1629,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
     function sig(): string {
       syncAb();
-      const a: Array<string | number> = [proj!.name, proj!.dpi, proj!.color, proj!.active];
+      const a: Array<string | number> = [proj!.name, proj!.dpi, proj!.colorMode, proj!.active];
       proj!.artboards.forEach((b) => {
         a.push(`#${b.id}${b.name}${b.t}${b.s}${b.a}`);
         b.slots.forEach((x) => {
@@ -1589,11 +1653,18 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         el.textContent = 'Mode Baca Saja';
         return;
       }
+      const isClean = proj.isRemotePersisted && savedSig !== null && savedSig === sig();
+      if (isClean) {
+        dirtyProjects.delete(String(proj.id));
+      } else {
+        dirtyProjects.set(String(proj.id), proj);
+      }
+      updateSaveAllButton();
       el.textContent =
         busy ||
         (!proj.isRemotePersisted || savedSig === null
           ? 'Belum tersimpan'
-          : savedSig === sig()
+          : isClean
           ? 'Tersimpan'
           : 'Ada perubahan belum disimpan');
     }
@@ -1626,9 +1697,14 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         c.height = h;
         const g = c.getContext('2d');
         if (!g) return null;
-        draw(g, k, false, w, h, 0, activeAb);
-        if (targetProj.color === 'gray') {
-          gray(g, w, h);
+        const isGrayMode = targetProj.colorMode === 'grayscale';
+        draw(g, k, false, w, h, 0, activeAb, isGrayMode);
+        if (isGrayMode) {
+          try {
+            gray(g, w, h);
+          } catch {
+            // Keep filter fallback
+          }
         }
         return c.toDataURL('image/jpeg', 0.78);
       } catch {
@@ -1648,11 +1724,14 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           }
         }
       });
+      const colorMode: FotoweColorMode = targetProj.colorMode === 'grayscale' ? 'grayscale' : 'rgb';
       return {
         id: targetProj.id,
         name: targetProj.name,
         dpi: targetProj.dpi,
-        color: targetProj.color,
+        color: colorMode,
+        colorMode,
+        color_mode: colorMode,
         active: targetProj.active,
         n: targetProj.artboards.length,
         photos: photoCount,
@@ -1775,9 +1854,105 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
     function getActiveProjectId(target: ProjectData | null): string | number {
       if (!target || !target.isRemotePersisted) return 0;
-      const fromState = normalizeWireProjectId(activeProjectId);
-      if (fromState !== 0) return fromState;
+      if (target === proj) {
+        const fromState = normalizeWireProjectId(activeProjectId);
+        if (fromState !== 0) return fromState;
+      }
       return normalizeWireProjectId(target.id);
+    }
+
+    async function buildSavePayload(targetProj: ProjectData): Promise<FotoweSaveProjectPayload> {
+      await ensureAllSlotsUploaded(targetProj);
+      const coverData = generateCoverThumbnail(targetProj);
+      const artboardsPayload = serializeArtboards(targetProj);
+      const activeAb = targetProj.artboards[targetProj.active] || targetProj.artboards[0];
+      const paperSize = activeAb?.t || '4R';
+      const activePaper = P[paperSize] || P['4R'];
+      const widthPx = Math.round((activePaper.w * targetProj.dpi) / 25.4);
+      const heightPx = Math.round((activePaper.h * targetProj.dpi) / 25.4);
+      const colorMode: FotoweColorMode = targetProj.colorMode === 'grayscale' ? 'grayscale' : 'rgb';
+      const selectedEditors = (targetProj.permissions || [])
+        .filter((p) => p.permission === 'editor' && p.user_email)
+        .map((p) => p.user_email.toLowerCase());
+      const currentProjectId = getActiveProjectId(targetProj);
+
+      return {
+        id: currentProjectId || 0,
+        project_id: currentProjectId || 0,
+        name: targetProj.name,
+        explicit_save: true,
+        W: widthPx,
+        H: heightPx,
+        dpi: targetProj.dpi,
+        unit: 'mm',
+        bg: '#ffffff',
+        visibility: targetProj.visibility,
+        shared_editors: selectedEditors,
+        pp: {
+          template: paperSize,
+          sizeIndex: activeAb?.s ?? 1,
+          photoSize: S[activeAb?.s ?? 1]?.l || '3 × 4 cm',
+          activeSlot: activeAb?.a ?? 0,
+          color: colorMode,
+          colorMode,
+          color_mode: colorMode,
+          paperSize,
+          dpi: targetProj.dpi,
+        },
+        pages: artboardsPayload,
+        thumbnail: coverData,
+        color: colorMode,
+        colorMode,
+        color_mode: colorMode,
+        paperSize,
+        canvas_json: {
+          colorMode,
+          color_mode: colorMode,
+          paperSize,
+          dpi: targetProj.dpi,
+          artboards: artboardsPayload,
+        },
+        active: targetProj.active,
+        thumbnail_data: coverData,
+        artboards: artboardsPayload,
+        permissions: targetProj.permissions || [],
+        isRemotePersisted: targetProj.isRemotePersisted,
+        isOwner: targetProj.isOwner,
+      };
+    }
+
+    function applySavedProjectResult(
+      targetProj: ProjectData,
+      prevLocalId: string,
+      resSummary: FotoweProjectSummary
+    ) {
+      const persistedId = String(
+        resSummary.id || (targetProj.isRemotePersisted ? targetProj.id : prevLocalId)
+      );
+      if (persistedId && persistedId !== prevLocalId) {
+        plist = plist.filter((item) => String(item.id) !== String(prevLocalId));
+        dirtyProjects.delete(prevLocalId);
+        targetProj.id = persistedId;
+      }
+      targetProj.isRemotePersisted = true;
+      dirtyProjects.delete(persistedId);
+
+      if (proj === targetProj) {
+        activeProjectId = normalizeWireProjectId(persistedId);
+        persistLastActiveProjectId(persistedId);
+      }
+
+      if (resSummary.thumbnail_url) {
+        targetProj.thumbnailUrl = resSummary.thumbnail_url;
+      }
+      if (typeof resSummary.version === 'number') {
+        targetProj.version = resSummary.version;
+      }
+      const savedTs = resSummary.saved || Date.now();
+      targetProj.saved = savedTs;
+
+      const mergedSummary = buildSummaryFromProj(targetProj, savedTs, resSummary);
+      upsertSummary(mergedSummary);
     }
 
     function saveProject(manual: boolean, opts?: { suppressToast?: boolean }): Promise<boolean> {
@@ -1801,72 +1976,13 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           status();
 
           try {
-            await ensureAllSlotsUploaded(targetProj);
             const sg = sig();
-            const coverData = generateCoverThumbnail(targetProj);
-            const artboardsPayload = serializeArtboards(targetProj);
-            const activeAb = targetProj.artboards[targetProj.active] || targetProj.artboards[0];
-            const activePaper = P[activeAb?.t || '4R'] || P['4R'];
-            const widthPx = Math.round((activePaper.w * targetProj.dpi) / 25.4);
-            const heightPx = Math.round((activePaper.h * targetProj.dpi) / 25.4);
-            const selectedEditors = (targetProj.permissions || [])
-              .filter((p) => p.permission === 'editor' && p.user_email)
-              .map((p) => p.user_email.toLowerCase());
-
-            const currentProjectId = getActiveProjectId(targetProj);
-
-            const resSummary = await fotoweApi.saveProject({
-              id: currentProjectId || 0,
-              name: targetProj.name,
-              explicit_save: true,
-              W: widthPx,
-              H: heightPx,
-              dpi: targetProj.dpi,
-              unit: 'mm',
-              bg: '#ffffff',
-              visibility: targetProj.visibility,
-              shared_editors: selectedEditors,
-              pp: {
-                template: activeAb?.t || '4R',
-                sizeIndex: activeAb?.s ?? 1,
-                photoSize: S[activeAb?.s ?? 1]?.l || '3 × 4 cm',
-                activeSlot: activeAb?.a ?? 0,
-                color: targetProj.color,
-                dpi: targetProj.dpi,
-              },
-              pages: artboardsPayload,
-              thumbnail: coverData,
-              color: targetProj.color,
-              active: targetProj.active,
-              thumbnail_data: coverData,
-              artboards: artboardsPayload,
-              permissions: targetProj.permissions || [],
-              isRemotePersisted: targetProj.isRemotePersisted,
-              isOwner: targetProj.isOwner,
-            });
-
-            const persistedId = String(resSummary.id || (currentProjectId ? currentProjectId : prevLocalId));
-            if (persistedId && persistedId !== prevLocalId) {
-              plist = plist.filter((item) => String(item.id) !== String(prevLocalId));
-              targetProj.id = persistedId;
-            }
-            activeProjectId = normalizeWireProjectId(persistedId);
-            targetProj.isRemotePersisted = true;
-
-            if (resSummary.thumbnail_url) {
-              targetProj.thumbnailUrl = resSummary.thumbnail_url;
-            }
-            if (typeof resSummary.version === 'number') {
-              targetProj.version = resSummary.version;
-            }
-            const savedTs = resSummary.saved || Date.now();
-            targetProj.saved = savedTs;
-
-            const mergedSummary = buildSummaryFromProj(targetProj, savedTs, resSummary);
-            upsertSummary(mergedSummary);
+            const payload = await buildSavePayload(targetProj);
+            const resSummary = await fotoweApi.saveProject(payload);
+            applySavedProjectResult(targetProj, prevLocalId, resSummary);
             lastSucceeded = true;
 
-            if (!disposed && proj && String(proj.id) === String(targetProj.id)) {
+            if (!disposed && proj && proj === targetProj) {
               busy = '';
               savedSig = sg;
               setSaveBarLoading(false);
@@ -1888,7 +2004,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               toast(errMsg, 'err');
             }
           }
-        } while (trailingSaveRequested && !disposed && proj && String(proj.id) === String(targetProj.id) && proj.canEdit);
+        } while (trailingSaveRequested && !disposed && proj && proj === targetProj && proj.canEdit);
       };
 
       activeSavePromise = runSave().finally(() => {
@@ -1896,6 +2012,66 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         setSaveBarLoading(false);
       });
       return activeSavePromise.then(() => lastSucceeded);
+    }
+
+    async function saveAllPendingProjects(): Promise<void> {
+      if (disposed || isBatchSaving) return;
+      if (activeSavePromise) {
+        await activeSavePromise.catch(() => {});
+      }
+
+      if (proj && proj.canEdit && (!proj.isRemotePersisted || savedSig !== sig())) {
+        dirtyProjects.set(String(proj.id), proj);
+      }
+
+      const pendingList = Array.from(dirtyProjects.values()).filter((p) => p.canEdit);
+      isBatchSaving = true;
+      setHomeBarLoading(true);
+      updateSaveAllButton();
+
+      let savedCount = 0;
+      let totalCount = pendingList.length;
+
+      try {
+        for (const item of pendingList) {
+          if (disposed) break;
+          const prevLocalId = item.id;
+          try {
+            const payload = await buildSavePayload(item);
+            const resSummary = await fotoweApi.saveProject(payload);
+            applySavedProjectResult(item, prevLocalId, resSummary);
+            if (proj === item) {
+              savedSig = sig();
+            }
+            savedCount++;
+          } catch {
+            // Keep failed project in dirtyProjects so user can retry without losing changes
+          }
+        }
+
+        const migRes = await migrateIndexedDbProjects(scopeIdentityRef.current).catch(() => ({
+          migratedCount: 0,
+          failedCount: 0,
+        }));
+        savedCount += migRes.migratedCount;
+        totalCount += migRes.migratedCount + migRes.failedCount;
+
+        if (!disposed) {
+          if (totalCount === 0) {
+            toast('Semua project Anda sudah tersimpan.');
+          } else {
+            toast(
+              `${savedCount} dari ${totalCount} project berhasil disimpan.`,
+              savedCount < totalCount ? 'err' : ''
+            );
+          }
+          await refreshList({ silent: true });
+        }
+      } finally {
+        isBatchSaving = false;
+        setHomeBarLoading(isLoadingList);
+        updateSaveAllButton();
+      }
     }
 
     async function hydrateServerDetail(detail: FotoweProjectDetail): Promise<{ project: ProjectData; missingCount: number }> {
@@ -2020,13 +2196,18 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         hydratedArtboards.push(newAb('Artboard 1', '4R', 1));
       }
 
+      const resolvedColorMode: FotoweColorMode =
+        normalizeColorModeValue(
+          detail.color_mode ?? detail.colorMode ?? detail.canvas_json?.colorMode ?? detail.color
+        ) || 'rgb';
+
       return {
         missingCount,
         project: {
           id: detail.id,
           name: detail.name,
           dpi: detail.dpi || 300,
-          color: detail.color === 'gray' ? 'gray' : 'rgb',
+          colorMode: resolvedColorMode,
           active: detail.active || 0,
           saved: detail.saved,
           ownerUserId: detail.owner_user_id,
@@ -2068,12 +2249,14 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         ab = null;
         proj = hydrated;
         activeProjectId = normalizeWireProjectId(dbProjectId);
+        persistLastActiveProjectId(dbProjectId);
         useAb(Math.min(hydrated.active, hydrated.artboards.length - 1));
         savedSig = sig();
 
         if (window.location.hash.slice(1) === 'editor') route();
         else window.location.hash = 'editor';
 
+        $('editor').classList.toggle('gray', hydrated.colorMode === 'grayscale');
         setup();
         ui();
         renderStrip();
@@ -2205,8 +2388,10 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         d.querySelector('.tn')!.textContent = r.name;
         d.querySelector('.td')!.textContent =
           `${r.n} artboard · ${r.photos} foto · Oleh ${r.owner_name || r.owner_email || 'Tim'}`;
+        const cardColorLabel =
+          (r.color_mode || r.colorMode) === 'grayscale' ? 'GRAYSCALE' : 'RGB';
         d.querySelector('.tf span')!.textContent =
-          `${r.dpi} DPI · ${r.color === 'gray' ? 'Grayscale' : 'RGB'} · ${roleLabel(r)}`;
+          `${r.dpi || 300} DPI · ${cardColorLabel} · ${roleLabel(r)}`;
 
         d.onclick = () => openProject(r.id);
         d.onkeydown = (e) => {
@@ -2389,7 +2574,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             'color',
             [
               ['rgb', 'RGB'],
-              ['gray', 'Grayscale'],
+              ['grayscale', 'Grayscale'],
             ],
             'rgb'
           ),
@@ -2417,7 +2602,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             id: uid(),
             name: nm,
             dpi,
-            color: sv(ov, 'color') === 'gray' ? 'gray' : 'rgb',
+            colorMode: sv(ov, 'color') === 'grayscale' ? 'grayscale' : 'rgb',
             active: 0,
             artboards: [newAb('Artboard 1', size, hsz)],
             ownerUserId: me?.id ? Number(me.id) : undefined,
@@ -2432,9 +2617,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             permissions: [],
             isRemotePersisted: false,
           };
+          dirtyProjects.set(String(proj.id), proj);
           useAb(0);
           savedSig = null;
-          window.location.hash = 'editor';
+          if (window.location.hash.slice(1) === 'editor') route();
+          else window.location.hash = 'editor';
         },
       });
     }
@@ -2604,7 +2791,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       const k = 130 / Math.max(p.w, p.h);
       c.width = Math.round(p.w * k);
       c.height = Math.round(p.h * k);
-      draw(c.getContext('2d')!, k, false, c.width, c.height, 0, a);
+      draw(c.getContext('2d')!, k, false, c.width, c.height, 0, a, Boolean(proj && proj.colorMode === 'grayscale'));
     }
 
     function renderStrip() {
@@ -2629,7 +2816,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         b.appendChild(d);
       });
       $('hd').textContent = `${proj!.name} · ${proj!.artboards.length} artboard`;
-      $('hr').textContent = `${proj!.dpi} DPI · ${proj!.color === 'gray' ? 'Grayscale' : 'RGB'}`;
+      $('hr').textContent = `${proj!.dpi} DPI · ${proj!.colorMode === 'grayscale' ? 'GRAYSCALE' : 'RGB'}`;
       const on = b.children[proj!.active] as HTMLElement | undefined;
       if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
@@ -2756,6 +2943,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     if (shrButton) shrButton.onclick = openShareModal;
     const pjRefreshBtn = $('pjRef');
     if (pjRefreshBtn) pjRefreshBtn.onclick = () => refreshList({ silent: false });
+    const pjSaveAllBtn = $('pjSaveAll');
+    if (pjSaveAllBtn) pjSaveAllBtn.onclick = () => saveAllPendingProjects();
 
     /* ---- Internal FOTOWE Sub-Routing (Home <-> Editor) ---- */
     function route() {
@@ -2765,13 +2954,16 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       if (h === 'editor' && proj) {
         if (st.a >= cur().n) st.a = 0;
         swap('editor', 'home');
-        $('editor').classList.toggle('gray', proj.color === 'gray');
+        $('editor').classList.toggle('gray', proj.colorMode === 'grayscale');
         setup();
         ui();
         renderStrip();
         say('');
       } else {
         if (proj) {
+          if (proj.canEdit && (!proj.isRemotePersisted || savedSig !== sig())) {
+            dirtyProjects.set(String(proj.id), proj);
+          }
           refreshList({ silent: true });
         }
         cardAnim = Boolean($('home').hidden);
@@ -2873,7 +3065,13 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
       if (window.location.hash.slice(1) === 'editor') {
         const validProjects = plist.filter((p) => !isEmptyUntitledProject(p));
-        if (validProjects.length) return openProject(validProjects[0].id);
+        if (validProjects.length) {
+          const lastId = readLastActiveProjectId();
+          const target =
+            (lastId && validProjects.find((p) => String(p.id) === lastId)) ||
+            validProjects[0];
+          return openProject(target.id);
+        }
         window.location.hash = 'home';
       }
     }
@@ -2974,14 +3172,24 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               <div className="lbl" style={{ margin: 0 }}>
                 Workspace Project Tersimpan
               </div>
-              <button
-                type="button"
-                className="b"
-                id="pjRef"
-                style={{ height: 30, fontSize: 11, padding: '0 12px' }}
-              >
-                Segarkan
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button
+                  type="button"
+                  className="b"
+                  id="pjSaveAll"
+                  style={{ height: 30, fontSize: 11, padding: '0 12px' }}
+                >
+                  Save All
+                </button>
+                <button
+                  type="button"
+                  className="b"
+                  id="pjRef"
+                  style={{ height: 30, fontSize: 11, padding: '0 12px' }}
+                >
+                  Segarkan
+                </button>
+              </div>
             </div>
             <div
               id="pjLoadingBar"

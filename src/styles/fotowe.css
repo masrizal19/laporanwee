@@ -838,7 +838,7 @@
 }
 
 .fotowe-fullscreen-shell #editor.gray canvas {
-  filter: grayscale(1);
+  filter: grayscale(100%);
 }
 
 .fotowe-fullscreen-shell .tc .tn {

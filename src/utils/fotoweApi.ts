@@ -12,10 +12,12 @@ export const getActiveToken = (): string => {
     const raw =
       localStorage.getItem('token') ||
       localStorage.getItem('auth_token') ||
+      localStorage.getItem('laporanwee_token') ||
+      localStorage.getItem('access_token') ||
       sessionStorage.getItem('token') ||
       sessionStorage.getItem('auth_token') ||
-      localStorage.getItem('laporanwee_token') ||
       sessionStorage.getItem('laporanwee_token') ||
+      sessionStorage.getItem('access_token') ||
       '';
     const clean = raw.trim();
     if (!clean || clean === 'undefined' || clean === 'null' || clean === 'session-active-token') {
@@ -26,6 +28,16 @@ export const getActiveToken = (): string => {
     return '';
   }
 };
+
+export type FotoweColorMode = 'rgb' | 'grayscale';
+
+export interface FotoweCanvasJsonPayload {
+  colorMode: FotoweColorMode;
+  color_mode: FotoweColorMode;
+  paperSize?: string;
+  dpi?: number;
+  artboards: FotoweArtboardPayload[];
+}
 
 export interface FotowePermissionEntry {
   user_id?: number | null;
@@ -73,7 +85,11 @@ export interface FotoweProjectSummary {
   id: string;
   name: string;
   dpi: number;
-  color: 'rgb' | 'gray';
+  color: 'rgb' | 'gray' | 'grayscale';
+  colorMode: FotoweColorMode;
+  color_mode: FotoweColorMode;
+  paperSize?: string;
+  canvas_json?: FotoweCanvasJsonPayload | null;
   active: number;
   n: number;
   photos: number;
@@ -154,6 +170,89 @@ function normalizeAssetUrl(rawUrl?: string | null): string | null {
   return `https://api-laporanwe.mkverse.my.id/${clean.replace(/^\/+/, '')}`;
 }
 
+function parseJsonObject(input: unknown): Record<string, any> | null {
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    return input as Record<string, any>;
+  }
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, any>;
+        }
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+export function normalizeColorModeValue(val: unknown): FotoweColorMode | null {
+  if (typeof val !== 'string') return null;
+  const norm = val.trim().toLowerCase();
+  if (!norm) return null;
+  if (
+    norm === 'grayscale' ||
+    norm === 'gray' ||
+    norm === 'greyscale' ||
+    norm === 'grey' ||
+    norm === 'bw' ||
+    norm === 'b&w' ||
+    norm === 'black_and_white'
+  ) {
+    return 'grayscale';
+  }
+  if (norm === 'rgb' || norm === 'color') {
+    return 'rgb';
+  }
+  return null;
+}
+
+function resolveColorMode(raw: any, envelope?: any): FotoweColorMode {
+  const rawCanvas = parseJsonObject(raw?.canvas_json);
+  const envProjCanvas = parseJsonObject(envelope?.project?.canvas_json);
+  const envDataCanvas = parseJsonObject(envelope?.data?.canvas_json);
+  const rawPp = parseJsonObject(raw?.pp);
+  const envPp = parseJsonObject(envelope?.project?.pp ?? envelope?.data?.pp);
+
+  const explicitCandidates = [
+    raw?.color_mode,
+    raw?.colorMode,
+    rawCanvas?.colorMode,
+    rawCanvas?.color_mode,
+    envelope?.project?.color_mode,
+    envelope?.project?.colorMode,
+    envProjCanvas?.colorMode,
+    envProjCanvas?.color_mode,
+    envelope?.data?.color_mode,
+    envelope?.data?.colorMode,
+    envDataCanvas?.colorMode,
+    envDataCanvas?.color_mode,
+    rawPp?.colorMode,
+    rawPp?.color_mode,
+    envPp?.colorMode,
+    envPp?.color_mode,
+    raw?.color,
+    rawCanvas?.color,
+    rawPp?.color,
+    envelope?.project?.color,
+    envelope?.data?.color,
+  ];
+
+  for (const cand of explicitCandidates) {
+    const mode = normalizeColorModeValue(cand);
+    if (mode === 'grayscale') return 'grayscale';
+  }
+  for (const cand of explicitCandidates) {
+    const mode = normalizeColorModeValue(cand);
+    if (mode) return mode;
+  }
+  return 'rgb';
+}
+
 function parseArrayLike(input: unknown): any[] | null {
   if (Array.isArray(input)) return input;
   if (typeof input === 'string') {
@@ -186,27 +285,41 @@ function extractSlotUrl(q: any): string | null {
 }
 
 function extractArtboardsArray(raw: any, envelope?: any): any[] {
+  const rawCanvas = parseJsonObject(raw?.canvas_json);
+  const envProjCanvas = parseJsonObject(envelope?.project?.canvas_json);
+  const envDataCanvas = parseJsonObject(envelope?.data?.canvas_json);
+  const envCanvas = parseJsonObject(envelope?.canvas_json);
+
   const candidates = [
+    envProjCanvas?.artboards,
+    envProjCanvas?.pages,
     envelope?.project?.artboards,
     envelope?.project?.pages,
+    envDataCanvas?.artboards,
+    envDataCanvas?.pages,
     envelope?.data?.artboards,
     envelope?.data?.pages,
+    rawCanvas?.artboards,
+    rawCanvas?.pages,
     raw?.artboards,
     raw?.pages,
     raw?.data?.artboards,
     raw?.data?.pages,
+    envCanvas?.artboards,
+    envCanvas?.pages,
     envelope?.artboards,
     envelope?.pages,
   ];
+
+  // Pick the fullest valid artboards array so legacy 8-item caps never truncate 18+ artboards
+  let bestArr: any[] | null = null;
   for (const cand of candidates) {
     const arr = parseArrayLike(cand);
-    if (arr && arr.length > 0) return arr;
+    if (arr && (!bestArr || arr.length > bestArr.length)) {
+      bestArr = arr;
+    }
   }
-  for (const cand of candidates) {
-    const arr = parseArrayLike(cand);
-    if (arr) return arr;
-  }
-  return [];
+  return bestArr ?? [];
 }
 
 function countFilledSlotsInArtboards(artboardsArr: any[]): { count: number; hasSlotData: boolean } {
@@ -230,8 +343,8 @@ function countFilledSlotsInArtboards(artboardsArr: any[]): { count: number; hasS
   return { count, hasSlotData };
 }
 
-function normalizeProjectSummary(raw: any): FotoweProjectSummary {
-  const artboardsArr = extractArtboardsArray(raw);
+function normalizeProjectSummary(raw: any, envelope?: any): FotoweProjectSummary {
+  const artboardsArr = extractArtboardsArray(raw, envelope);
   const { count: computedPhotos, hasSlotData } = countFilledSlotsInArtboards(artboardsArr);
 
   const serverPhotoCount = Number(raw?.photos ?? raw?.photo_count ?? raw?.filled_slots ?? 0);
@@ -261,12 +374,28 @@ function normalizeProjectSummary(raw: any): FotoweProjectSummary {
     raw?.access_role || (isAdmin ? 'admin' : isOwner ? 'owner' : canEdit ? 'editor' : 'viewer');
 
   const rawName = String(raw?.name ?? raw?.title ?? '').trim();
+  const resolvedColorMode = resolveColorMode(raw, envelope);
+  const rawCanvas = parseJsonObject(raw?.canvas_json) ?? parseJsonObject(envelope?.project?.canvas_json);
+  const resolvedDpi = Number(raw?.dpi ?? rawCanvas?.dpi) > 0 ? Number(raw?.dpi ?? rawCanvas?.dpi) : 300;
+  const paperSize = String(raw?.paperSize ?? raw?.paper_size ?? rawCanvas?.paperSize ?? '').trim() || undefined;
 
   return {
     id: String(raw?.id ?? raw?.project_id ?? ''),
     name: rawName || 'Project Tanpa Nama',
-    dpi: Number(raw?.dpi) > 0 ? Number(raw.dpi) : 300,
-    color: raw?.color === 'gray' || raw?.color_mode === 'gray' ? 'gray' : 'rgb',
+    dpi: resolvedDpi,
+    color: resolvedColorMode,
+    colorMode: resolvedColorMode,
+    color_mode: resolvedColorMode,
+    paperSize,
+    canvas_json: rawCanvas
+      ? {
+          colorMode: resolvedColorMode,
+          color_mode: resolvedColorMode,
+          paperSize,
+          dpi: resolvedDpi,
+          artboards: parseArrayLike(rawCanvas.artboards) ?? [],
+        }
+      : null,
     active: typeof raw?.active === 'number' ? raw.active : Number(raw?.active_artboard ?? 0) || 0,
     n:
       artboardsArr.length > 0
@@ -293,7 +422,7 @@ function normalizeProjectSummary(raw: any): FotoweProjectSummary {
 }
 
 function normalizeProjectDetail(raw: any, envelope?: any): FotoweProjectDetail {
-  const summary = normalizeProjectSummary(raw);
+  const summary = normalizeProjectSummary(raw, envelope);
   const rawArtboards = extractArtboardsArray(raw, envelope);
 
   const artboards: FotoweArtboardPayload[] = rawArtboards.map((b: any, abIdx: number) => {
@@ -469,6 +598,7 @@ async function fetchJsonWithFallback(
 
 export interface FotoweSaveProjectPayload {
   id: string | number;
+  project_id?: string | number;
   name: string;
   explicit_save?: boolean;
   W: number;
@@ -481,7 +611,11 @@ export interface FotoweSaveProjectPayload {
   pp: Record<string, any>;
   pages: FotoweArtboardPayload[];
   thumbnail: string | null;
-  color: 'rgb' | 'gray';
+  color: 'rgb' | 'gray' | 'grayscale';
+  colorMode: FotoweColorMode;
+  color_mode: FotoweColorMode;
+  paperSize?: string;
+  canvas_json: FotoweCanvasJsonPayload;
   active: number;
   thumbnail_data?: string | null;
   thumbnail_url?: string | null;
@@ -491,6 +625,11 @@ export interface FotoweSaveProjectPayload {
   isOwner?: boolean;
 }
 
+export interface FotoweBatchSaveResult {
+  saved: FotoweProjectSummary[];
+  failed: Array<{ id: string | number; name: string; error: string }>;
+}
+
 export interface FotoweUpdatePermissionsPayload {
   id: string | number;
   name: string;
@@ -498,6 +637,18 @@ export interface FotoweUpdatePermissionsPayload {
   visibility: 'workspace' | 'private';
   shared_editors: Array<string | number>;
   permissions?: FotowePermissionEntry[];
+}
+
+function pickValidProjectId(...candidates: any[]): string | number {
+  for (const cand of candidates) {
+    if (cand !== undefined && cand !== null) {
+      const clean = String(cand).trim();
+      if (clean !== '' && clean !== '0') {
+        return /^\d+$/.test(clean) ? Number(clean) : clean;
+      }
+    }
+  }
+  return 0;
 }
 
 export const fotoweApi = {
@@ -524,7 +675,7 @@ export const fotoweApi = {
       ? json.items
       : [];
 
-    return rawList.map(normalizeProjectSummary).filter((p: FotoweProjectSummary) => Boolean(p.id));
+    return rawList.map((item: any) => normalizeProjectSummary(item)).filter((p: FotoweProjectSummary) => Boolean(p.id));
   },
 
   async getProjectDetail(projectId: string): Promise<FotoweProjectDetail> {
@@ -558,32 +709,66 @@ export const fotoweApi = {
 
   async saveProject(payload: FotoweSaveProjectPayload): Promise<FotoweProjectSummary> {
     const { isRemotePersisted, isOwner, ...restPayload } = payload;
+    const normalizedColorMode: FotoweColorMode =
+      normalizeColorModeValue(payload.colorMode ?? payload.color_mode ?? payload.color) || 'rgb';
+    const fullArtboards = Array.isArray(payload.artboards) ? payload.artboards : [];
+    const safeWireId = isRemotePersisted ? pickValidProjectId(payload.id, payload.project_id) : 0;
+
+    const canvasJsonPayload: FotoweCanvasJsonPayload = {
+      colorMode: normalizedColorMode,
+      color_mode: normalizedColorMode,
+      paperSize: payload.paperSize || payload.canvas_json?.paperSize || String(payload.pp?.template || '4R'),
+      dpi: payload.dpi,
+      artboards: fullArtboards,
+    };
+
     const wirePayload = {
       ...restPayload,
+      id: safeWireId,
+      project_id: safeWireId,
+      color: normalizedColorMode,
+      colorMode: normalizedColorMode,
+      color_mode: normalizedColorMode,
+      paperSize: canvasJsonPayload.paperSize,
+      canvas_json: canvasJsonPayload,
+      pp: {
+        ...(payload.pp || {}),
+        color: normalizedColorMode,
+        colorMode: normalizedColorMode,
+        color_mode: normalizedColorMode,
+        dpi: payload.dpi,
+        paperSize: canvasJsonPayload.paperSize,
+      },
+      pages: fullArtboards,
+      artboards: fullArtboards,
       explicit_save: payload.explicit_save ?? true,
     };
     const bodyStr = JSON.stringify(wirePayload);
 
     const extractSavedRaw = (json: any) => {
       const inner = json?.project ?? json?.data ?? {};
-      const resolvedId =
-        inner?.id ??
-        inner?.project_id ??
-        json?.id ??
-        json?.project_id ??
-        wirePayload.id;
+      const resolvedId = pickValidProjectId(
+        inner?.id,
+        inner?.project_id,
+        json?.id,
+        json?.project_id,
+        wirePayload.id
+      );
       return {
         ...wirePayload,
         ...(typeof inner === 'object' && inner ? inner : {}),
         id: resolvedId,
+        colorMode: normalizedColorMode,
+        color_mode: normalizedColorMode,
+        canvas_json: canvasJsonPayload,
       };
     };
 
     try {
       const { json } = await fetchJsonWithFallback(
         [
-          `${FOTOWE_API_BASE}/projects/create.php`,
           `${FOTOWE_API_BASE}/create.php`,
+          `${FOTOWE_API_BASE}/projects/create.php`,
         ],
         () => ({
           method: 'POST',
@@ -594,12 +779,12 @@ export const fotoweApi = {
 
       // If backend create.php reports project already exists without upserting, apply changes via update.php
       if (json?.data?.already_exists === true && (json?.data?.id || wirePayload.id)) {
-        const targetId = json.data.id ?? wirePayload.id;
-        const updateBody = JSON.stringify({ ...wirePayload, id: targetId });
+        const targetId = pickValidProjectId(json.data.id, wirePayload.id);
+        const updateBody = JSON.stringify({ ...wirePayload, id: targetId, project_id: targetId });
         const updated = await fetchJsonWithFallback(
           [
-            `${FOTOWE_API_BASE}/projects/update.php`,
             `${FOTOWE_API_BASE}/update.php`,
+            `${FOTOWE_API_BASE}/projects/update.php`,
           ],
           () => ({
             method: 'POST',
@@ -616,8 +801,8 @@ export const fotoweApi = {
       if (isRemotePersisted && isOwner === false && wirePayload.id && wirePayload.id !== 0) {
         const { json } = await fetchJsonWithFallback(
           [
-            `${FOTOWE_API_BASE}/projects/update.php`,
             `${FOTOWE_API_BASE}/update.php`,
+            `${FOTOWE_API_BASE}/projects/update.php`,
           ],
           () => ({
             method: 'POST',
@@ -629,6 +814,27 @@ export const fotoweApi = {
       }
       throw err;
     }
+  },
+
+  async saveProjectsBatch(projects: FotoweSaveProjectPayload[]): Promise<FotoweBatchSaveResult> {
+    const saved: FotoweProjectSummary[] = [];
+    const failed: Array<{ id: string | number; name: string; error: string }> = [];
+
+    // Sequential await per project so every item saves cleanly without skipping or colliding across users
+    for (const item of projects) {
+      try {
+        const res = await this.saveProject(item);
+        saved.push(res);
+      } catch (err: any) {
+        failed.push({
+          id: item.id,
+          name: item.name || 'Project Tanpa Nama',
+          error: formatFotoweError(err, 'Gagal menyimpan project.'),
+        });
+      }
+    }
+
+    return { saved, failed };
   },
 
   async updatePermissions(payload: FotoweUpdatePermissionsPayload): Promise<FotoweProjectSummary> {
@@ -657,7 +863,11 @@ export const fotoweApi = {
     name: string;
     explicit_save?: boolean;
     dpi: number;
-    color: 'rgb' | 'gray';
+    color?: 'rgb' | 'gray' | 'grayscale';
+    colorMode?: FotoweColorMode;
+    color_mode?: FotoweColorMode;
+    paperSize?: string;
+    canvas_json?: FotoweCanvasJsonPayload;
     active: number;
     thumbnail_data?: string | null;
     thumbnail_url?: string | null;
@@ -666,15 +876,32 @@ export const fotoweApi = {
     pages?: FotoweArtboardPayload[];
     permissions?: FotowePermissionEntry[];
   }): Promise<FotoweProjectSummary> {
+    const normalizedColorMode: FotoweColorMode =
+      normalizeColorModeValue(payload.colorMode ?? payload.color_mode ?? payload.color) || 'rgb';
+    const fullArtboards = Array.isArray(payload.artboards) ? payload.artboards : [];
+    const canvasJsonPayload: FotoweCanvasJsonPayload = payload.canvas_json ?? {
+      colorMode: normalizedColorMode,
+      color_mode: normalizedColorMode,
+      paperSize: payload.paperSize || String(fullArtboards[0]?.t || '4R'),
+      dpi: payload.dpi,
+      artboards: fullArtboards,
+    };
+
     const bodyStr = JSON.stringify({
       ...payload,
+      color: normalizedColorMode,
+      colorMode: normalizedColorMode,
+      color_mode: normalizedColorMode,
+      paperSize: canvasJsonPayload.paperSize,
+      canvas_json: canvasJsonPayload,
       explicit_save: payload.explicit_save ?? true,
-      pages: payload.pages ?? payload.artboards,
+      artboards: fullArtboards,
+      pages: payload.pages ?? fullArtboards,
     });
     const { json } = await fetchJsonWithFallback(
       [
-        `${FOTOWE_API_BASE}/projects/create.php`,
         `${FOTOWE_API_BASE}/create.php`,
+        `${FOTOWE_API_BASE}/projects/create.php`,
       ],
       () => ({
         method: 'POST',
@@ -684,8 +911,15 @@ export const fotoweApi = {
     );
 
     const inner = json?.project ?? json?.data ?? {};
-    const resolvedId = inner?.id ?? inner?.project_id ?? json?.id ?? payload.id;
-    return normalizeProjectSummary({ ...payload, ...(typeof inner === 'object' && inner ? inner : {}), id: resolvedId });
+    const resolvedId = pickValidProjectId(inner?.id, inner?.project_id, json?.id, json?.project_id, payload.id);
+    return normalizeProjectSummary({
+      ...payload,
+      ...(typeof inner === 'object' && inner ? inner : {}),
+      id: resolvedId,
+      colorMode: normalizedColorMode,
+      color_mode: normalizedColorMode,
+      canvas_json: canvasJsonPayload,
+    });
   },
 
   async updateProject(payload: {
@@ -693,7 +927,11 @@ export const fotoweApi = {
     name?: string;
     explicit_save?: boolean;
     dpi?: number;
-    color?: 'rgb' | 'gray';
+    color?: 'rgb' | 'gray' | 'grayscale';
+    colorMode?: FotoweColorMode;
+    color_mode?: FotoweColorMode;
+    paperSize?: string;
+    canvas_json?: FotoweCanvasJsonPayload;
     active?: number;
     thumbnail_data?: string | null;
     thumbnail_url?: string | null;
@@ -703,16 +941,26 @@ export const fotoweApi = {
     pages?: FotoweArtboardPayload[];
     permissions?: FotowePermissionEntry[];
   }): Promise<FotoweProjectSummary> {
+    const normalizedColorMode = normalizeColorModeValue(
+      payload.colorMode ?? payload.color_mode ?? payload.color
+    );
     const bodyStr = JSON.stringify({
       ...payload,
+      ...(normalizedColorMode
+        ? {
+            color: normalizedColorMode,
+            colorMode: normalizedColorMode,
+            color_mode: normalizedColorMode,
+          }
+        : {}),
       explicit_save: payload.explicit_save ?? true,
     });
     const { json } = await fetchJsonWithFallback(
       [
         `${FOTOWE_API_BASE}/projects/update.php`,
-        `${FOTOWE_API_BASE}/projects/create.php`,
         `${FOTOWE_API_BASE}/update.php`,
         `${FOTOWE_API_BASE}/create.php`,
+        `${FOTOWE_API_BASE}/projects/create.php`,
       ],
       () => ({
         method: 'POST',
@@ -1061,11 +1309,23 @@ export async function migrateIndexedDbProjects(
             };
           });
 
+          const migColorMode = normalizeColorModeValue(raw.color_mode ?? raw.colorMode ?? raw.color) || 'rgb';
+          const migDpi = typeof raw.dpi === 'number' ? raw.dpi : 300;
           const created = await fotoweApi.createProject({
-            id: projId,
+            id: 0,
             name: String(raw.name || 'Project Migrasi'),
-            dpi: typeof raw.dpi === 'number' ? raw.dpi : 300,
-            color: raw.color === 'gray' ? 'gray' : 'rgb',
+            dpi: migDpi,
+            color: migColorMode,
+            colorMode: migColorMode,
+            color_mode: migColorMode,
+            paperSize: String(rawArtboards[0]?.t || '4R'),
+            canvas_json: {
+              colorMode: migColorMode,
+              color_mode: migColorMode,
+              paperSize: String(rawArtboards[0]?.t || '4R'),
+              dpi: migDpi,
+              artboards: artboardsPayload,
+            },
             active: typeof raw.active === 'number' ? raw.active : 0,
             visibility: 'workspace',
             artboards: artboardsPayload,
