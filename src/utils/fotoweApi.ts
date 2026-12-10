@@ -126,6 +126,8 @@ export interface FotoweProjectSummary {
   n: number;
   photos: number;
   thumbnail_url?: string | null;
+  fallback_preview_url?: string | null;
+  artboards?: FotoweArtboardPayload[];
   visibility?: 'workspace' | 'private';
   version?: number;
   owner_user_id: number;
@@ -202,6 +204,23 @@ function normalizeAssetUrl(rawUrl?: string | null): string | null {
   if (!rawUrl || typeof rawUrl !== 'string') return null;
   const clean = rawUrl.trim();
   if (!clean) return null;
+  const lower = clean.toLowerCase();
+  if (
+    lower === 'null' ||
+    lower === 'undefined' ||
+    lower === 'false' ||
+    lower === 'none' ||
+    lower === '[object object]' ||
+    lower === 'about:blank'
+  ) {
+    return null;
+  }
+  if (clean.startsWith('/9j/') && clean.length > 64) {
+    return `data:image/jpeg;base64,${clean}`;
+  }
+  if (clean.startsWith('iVBORw0KGgo') && clean.length > 64) {
+    return `data:image/png;base64,${clean}`;
+  }
   if (clean.startsWith('http://') || clean.startsWith('https://') || clean.startsWith('data:') || clean.startsWith('blob:')) {
     return clean;
   }
@@ -479,98 +498,8 @@ export function resolveProjectAccess(
   return { isAdmin, isOwner, canEdit, canDelete, canManagePermissions, accessRole };
 }
 
-function normalizeProjectSummary(
-  raw: any,
-  envelope?: any,
-  userOverride?: Partial<FotoweCurrentUser> | null
-): FotoweProjectSummary {
-  const artboardsArr = extractArtboardsArray(raw, envelope);
-  const { count: computedPhotos, hasSlotData } = countFilledSlotsInArtboards(artboardsArr);
-
-  const serverPhotoCount = Number(raw?.photos ?? raw?.photo_count ?? raw?.filled_slots ?? 0);
-  const normalizedServerCount = Number.isFinite(serverPhotoCount) && serverPhotoCount > 0 ? serverPhotoCount : 0;
-  const finalPhotos = hasSlotData
-    ? computedPhotos
-    : normalizedServerCount > 0
-    ? normalizedServerCount
-    : computedPhotos;
-
-  const savedRaw = raw?.saved ?? raw?.updated_at ?? raw?.created_at;
-  let savedTs = Date.now();
-  if (typeof savedRaw === 'number' && Number.isFinite(savedRaw)) {
-    savedTs = savedRaw > 1e12 ? savedRaw : savedRaw * 1000;
-  } else if (typeof savedRaw === 'string' && savedRaw.trim()) {
-    const parsed = Date.parse(savedRaw);
-    if (!Number.isNaN(parsed)) savedTs = parsed;
-  }
-
-  const access = resolveProjectAccess(raw, userOverride);
-
-  const rawName = String(raw?.name ?? raw?.title ?? '').trim();
-  const resolvedColorMode = resolveColorMode(raw, envelope);
-  const rawCanvas = parseJsonObject(raw?.canvas_json) ?? parseJsonObject(envelope?.project?.canvas_json);
-  const resolvedDpi = Number(raw?.dpi ?? rawCanvas?.dpi) > 0 ? Number(raw?.dpi ?? rawCanvas?.dpi) : 300;
-  const paperSize = String(raw?.paperSize ?? raw?.paper_size ?? rawCanvas?.paperSize ?? '').trim() || undefined;
-  const ownerId = Number(raw?.owner_user_id ?? raw?.user_id ?? 0) || 0;
-  const ownerName = String(raw?.owner_name ?? raw?.author_name ?? raw?.user_name ?? 'Anda');
-  const ownerEmail = String(raw?.owner_email ?? raw?.user_email ?? raw?.email ?? '');
-
-  return {
-    id: String(raw?.id ?? raw?.project_id ?? ''),
-    name: rawName || 'Project Tanpa Nama',
-    dpi: resolvedDpi,
-    color: resolvedColorMode,
-    colorMode: resolvedColorMode,
-    color_mode: resolvedColorMode,
-    paperSize,
-    canvas_json: rawCanvas
-      ? {
-          colorMode: resolvedColorMode,
-          color_mode: resolvedColorMode,
-          paperSize,
-          dpi: resolvedDpi,
-          artboards: parseArrayLike(rawCanvas.artboards) ?? [],
-        }
-      : null,
-    active: typeof raw?.active === 'number' ? raw.active : Number(raw?.active_artboard ?? 0) || 0,
-    n:
-      artboardsArr.length > 0
-        ? artboardsArr.length
-        : typeof raw?.n === 'number' && raw.n > 0
-        ? raw.n
-        : Number(raw?.artboard_count ?? raw?.pages_count ?? 1) || 1,
-    photos: finalPhotos,
-    thumbnail_url: normalizeAssetUrl(raw?.thumbnail_url ?? raw?.thumbnail ?? null),
-    visibility: raw?.visibility === 'private' ? 'private' : 'workspace',
-    version: typeof raw?.version === 'number' ? raw.version : 1,
-    owner_user_id: ownerId,
-    user_id: ownerId,
-    owner_name: ownerName,
-    author_name: String(raw?.author_name ?? ownerName),
-    owner_email: ownerEmail,
-    is_owner: access.isOwner,
-    is_admin: access.isAdmin,
-    can_edit: access.canEdit,
-    can_delete: access.canDelete,
-    can_manage_permissions: access.canManagePermissions,
-    access_role: access.accessRole,
-    saved: savedTs,
-    updated_at: typeof raw?.updated_at === 'string' ? raw.updated_at : undefined,
-  };
-}
-
-function normalizeProjectDetail(
-  raw: any,
-  envelope?: any,
-  userOverride?: Partial<FotoweCurrentUser> | null
-): FotoweProjectDetail {
-  const summary = normalizeProjectSummary(raw, envelope, userOverride);
-  const rawArtboards = extractArtboardsArray(raw, envelope);
-
-  const fallbackPaper = summary.paperSize && ['2R', '3R', '4R', '5R', '6R', '8R', 'A4'].includes(summary.paperSize.toUpperCase())
-    ? summary.paperSize.toUpperCase()
-    : '4R';
-  const artboards: FotoweArtboardPayload[] = rawArtboards.map((b: any, abIdx: number) => {
+function normalizeArtboardsPayload(rawArtboards: any[], fallbackPaper: string): FotoweArtboardPayload[] {
+  return rawArtboards.map((b: any, abIdx: number) => {
     const rawSlots = extractSlotsCollection(b?.slots) || [];
     const rawTpl = String(b?.t || b?.template || b?.template_code || fallbackPaper).trim().toUpperCase();
     return {
@@ -621,6 +550,127 @@ function normalizeProjectDetail(
       }),
     };
   });
+}
+
+function resolveFirstSlotPreviewUrl(artboards: FotoweArtboardPayload[], raw?: any): string | null {
+  const explicit = normalizeAssetUrl(raw?.fallback_preview_url ?? raw?.fallbackPreviewUrl ?? null);
+  if (explicit) return explicit;
+  for (const ab of artboards) {
+    for (const sl of ab.slots || []) {
+      const candidate = normalizeAssetUrl(sl.thumb_url ?? sl.photo_url ?? sl.imageUrl ?? sl.url ?? sl.src ?? null);
+      if (candidate) return candidate;
+      if (sl.photo_id && Number(sl.photo_id) > 0) {
+        return buildApiUrl(`/fotowe/file.php?id=${encodeURIComponent(String(sl.photo_id))}`);
+      }
+    }
+  }
+  return null;
+}
+
+function normalizeProjectSummary(
+  raw: any,
+  envelope?: any,
+  userOverride?: Partial<FotoweCurrentUser> | null
+): FotoweProjectSummary {
+  const artboardsArr = extractArtboardsArray(raw, envelope);
+  const { count: computedPhotos, hasSlotData } = countFilledSlotsInArtboards(artboardsArr);
+
+  const serverPhotoCount = Number(raw?.photos ?? raw?.photo_count ?? raw?.filled_slots ?? 0);
+  const normalizedServerCount = Number.isFinite(serverPhotoCount) && serverPhotoCount > 0 ? serverPhotoCount : 0;
+  const finalPhotos = hasSlotData
+    ? computedPhotos
+    : normalizedServerCount > 0
+    ? normalizedServerCount
+    : computedPhotos;
+
+  const savedRaw = raw?.saved ?? raw?.updated_at ?? raw?.created_at;
+  let savedTs = Date.now();
+  if (typeof savedRaw === 'number' && Number.isFinite(savedRaw)) {
+    savedTs = savedRaw > 1e12 ? savedRaw : savedRaw * 1000;
+  } else if (typeof savedRaw === 'string' && savedRaw.trim()) {
+    const parsed = Date.parse(savedRaw);
+    if (!Number.isNaN(parsed)) savedTs = parsed;
+  }
+
+  const access = resolveProjectAccess(raw, userOverride);
+
+  const rawName = String(raw?.name ?? raw?.title ?? '').trim();
+  const resolvedColorMode = resolveColorMode(raw, envelope);
+  const rawCanvas = parseJsonObject(raw?.canvas_json) ?? parseJsonObject(envelope?.project?.canvas_json);
+  const resolvedDpi = Number(raw?.dpi ?? rawCanvas?.dpi) > 0 ? Number(raw?.dpi ?? rawCanvas?.dpi) : 300;
+  const paperSize = String(raw?.paperSize ?? raw?.paper_size ?? rawCanvas?.paperSize ?? '').trim() || undefined;
+  const fallbackPaper = paperSize && ['2R', '3R', '4R', '5R', '6R', '8R', 'A4'].includes(paperSize.toUpperCase())
+    ? paperSize.toUpperCase()
+    : '4R';
+  const normalizedArtboards = normalizeArtboardsPayload(artboardsArr, fallbackPaper);
+  const fallbackPreviewUrl = resolveFirstSlotPreviewUrl(normalizedArtboards, raw);
+  const ownerId = Number(raw?.owner_user_id ?? raw?.user_id ?? 0) || 0;
+  const ownerName = String(raw?.owner_name ?? raw?.author_name ?? raw?.user_name ?? 'Anda');
+  const ownerEmail = String(raw?.owner_email ?? raw?.user_email ?? raw?.email ?? '');
+
+  return {
+    id: String(raw?.id ?? raw?.project_id ?? ''),
+    name: rawName || 'Project Tanpa Nama',
+    dpi: resolvedDpi,
+    color: resolvedColorMode,
+    colorMode: resolvedColorMode,
+    color_mode: resolvedColorMode,
+    paperSize,
+    canvas_json: rawCanvas
+      ? {
+          colorMode: resolvedColorMode,
+          color_mode: resolvedColorMode,
+          paperSize,
+          dpi: resolvedDpi,
+          artboards: normalizedArtboards,
+        }
+      : null,
+    active: typeof raw?.active === 'number' ? raw.active : Number(raw?.active_artboard ?? 0) || 0,
+    n:
+      normalizedArtboards.length > 0
+        ? normalizedArtboards.length
+        : typeof raw?.n === 'number' && raw.n > 0
+        ? raw.n
+        : Number(raw?.artboard_count ?? raw?.pages_count ?? 1) || 1,
+    photos: finalPhotos,
+    thumbnail_url: normalizeAssetUrl(
+      raw?.thumbnail_url ?? raw?.thumbnail ?? raw?.thumbnail_data ?? raw?.preview_url ?? null
+    ),
+    fallback_preview_url: fallbackPreviewUrl,
+    artboards: normalizedArtboards,
+    visibility: raw?.visibility === 'private' ? 'private' : 'workspace',
+    version: typeof raw?.version === 'number' ? raw.version : 1,
+    owner_user_id: ownerId,
+    user_id: ownerId,
+    owner_name: ownerName,
+    author_name: String(raw?.author_name ?? ownerName),
+    owner_email: ownerEmail,
+    is_owner: access.isOwner,
+    is_admin: access.isAdmin,
+    can_edit: access.canEdit,
+    can_delete: access.canDelete,
+    can_manage_permissions: access.canManagePermissions,
+    access_role: access.accessRole,
+    saved: savedTs,
+    updated_at: typeof raw?.updated_at === 'string' ? raw.updated_at : undefined,
+  };
+}
+
+function normalizeProjectDetail(
+  raw: any,
+  envelope?: any,
+  userOverride?: Partial<FotoweCurrentUser> | null
+): FotoweProjectDetail {
+  const summary = normalizeProjectSummary(raw, envelope, userOverride);
+  const rawArtboards = extractArtboardsArray(raw, envelope);
+
+  const fallbackPaper = summary.paperSize && ['2R', '3R', '4R', '5R', '6R', '8R', 'A4'].includes(summary.paperSize.toUpperCase())
+    ? summary.paperSize.toUpperCase()
+    : '4R';
+  const artboards: FotoweArtboardPayload[] =
+    summary.artboards && summary.artboards.length > 0
+      ? summary.artboards
+      : normalizeArtboardsPayload(rawArtboards, fallbackPaper);
 
   const permissionsRaw =
     parseArrayLike(raw?.permissions) ||

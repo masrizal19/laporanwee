@@ -1770,11 +1770,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
     function generateCoverThumbnail(targetProj: ProjectData): string | null {
       try {
-        const activeAb = targetProj.artboards[targetProj.active] || targetProj.artboards[0];
-        if (!activeAb) return null;
-        const p = P[activeAb.t] || P['4R'];
-        const k = 280 / Math.max(p.w, p.h);
-        const w = Math.max(80, Math.round(p.w * k));
+        const firstAb = targetProj.artboards[0];
+        if (!firstAb) return null;
+        const p = P[firstAb.t] || P['4R'];
+        const w = 360;
+        const k = w / p.w;
         const h = Math.max(80, Math.round(p.h * k));
         const c = document.createElement('canvas');
         c.width = w;
@@ -1782,15 +1782,29 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         const g = c.getContext('2d');
         if (!g) return null;
         const isGrayMode = targetProj.colorMode === 'grayscale';
-        draw(g, k, false, w, h, 0, activeAb, isGrayMode);
+        draw(g, k, false, w, h, 0, firstAb, isGrayMode);
+        const L = layout(p, S[firstAb.s] || S[1]);
+        for (let i = 0; i < L.n; i++) {
+          const slot = firstAb.slots[i];
+          if (!slot || !slot.img) {
+            const m = rect(L, i);
+            g.fillStyle = '#eef1f7';
+            g.fillRect(
+              Math.round(m.x * k),
+              Math.round(m.y * k),
+              Math.round(m.w * k),
+              Math.round(m.h * k)
+            );
+          }
+        }
         if (isGrayMode) {
           try {
             gray(g, w, h);
           } catch {
-            // Keep filter fallback
+            // Keep canvas filter fallback if cross-origin pixels are tainted
           }
         }
-        return c.toDataURL('image/jpeg', 0.78);
+        return c.toDataURL('image/jpeg', 0.82);
       } catch {
         return null;
       }
@@ -1798,6 +1812,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
     function buildSummaryFromProj(targetProj: ProjectData, savedTs: number, serverSummary?: FotoweProjectSummary): FotoweProjectSummary {
       let photoCount = 0;
+      let firstPhotoUrl: string | null = null;
       targetProj.artboards.forEach((b) => {
         const L = layout(P[b.t] || P['4R'], S[b.s] || S[1]);
         const limit = Math.max(L.n, b.slots.length);
@@ -1805,10 +1820,15 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           const x = b.slots[idx];
           if (x && (x.img || x.photoUrl || x.imageUrl || x.src || x.photoId)) {
             photoCount++;
+            if (!firstPhotoUrl) {
+              firstPhotoUrl = x.photoUrl || x.imageUrl || x.src || x.thumbUrl || null;
+            }
           }
         }
       });
+      const serializedArtboards = serializeArtboards(targetProj);
       const colorMode: FotoweColorMode = targetProj.colorMode === 'grayscale' ? 'grayscale' : 'rgb';
+      const firstPaper = targetProj.artboards[0]?.t || serverSummary?.paperSize || '4R';
       return {
         id: targetProj.id,
         name: targetProj.name,
@@ -1816,10 +1836,16 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         color: colorMode,
         colorMode,
         color_mode: colorMode,
+        paperSize: firstPaper,
         active: targetProj.active,
         n: targetProj.artboards.length,
         photos: photoCount,
         thumbnail_url: serverSummary?.thumbnail_url ?? targetProj.thumbnailUrl ?? null,
+        fallback_preview_url: serverSummary?.fallback_preview_url ?? firstPhotoUrl ?? null,
+        artboards:
+          serverSummary?.artboards && serverSummary.artboards.length > 0
+            ? serverSummary.artboards
+            : serializedArtboards,
         visibility: targetProj.visibility,
         version: serverSummary?.version ?? targetProj.version ?? 1,
         owner_user_id: serverSummary?.owner_user_id ?? targetProj.ownerUserId ?? 0,
@@ -1997,6 +2023,9 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     async function buildSavePayload(targetProj: ProjectData): Promise<FotoweSaveProjectPayload> {
       await ensureAllSlotsUploaded(targetProj);
       const coverData = generateCoverThumbnail(targetProj);
+      if (coverData) {
+        targetProj.thumbnailUrl = coverData;
+      }
       const artboardsPayload = serializeArtboards(targetProj);
       const activeAb = targetProj.artboards[targetProj.active] || targetProj.artboards[0];
       const paperSize = activeAb?.t || '4R';
@@ -2571,21 +2600,133 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         stateEl.innerHTML = '';
       }
 
+      function resolveSlotPreviewUrl(slot: FotoweSlotPayload | undefined): string {
+        if (!slot) return '';
+        const imgField = slot.image;
+        const imgObjUrl =
+          typeof imgField === 'string'
+            ? imgField
+            : imgField && typeof imgField === 'object'
+            ? imgField.url || imgField.src || ''
+            : '';
+        const candidate =
+          slot.photo_url ||
+          slot.photoUrl ||
+          slot.imageUrl ||
+          slot.image_url ||
+          imgObjUrl ||
+          slot.url ||
+          slot.src ||
+          slot.thumb_url ||
+          slot.cors_url ||
+          '';
+        return typeof candidate === 'string' ? candidate.trim() : '';
+      }
+
+      function renderProjectCardThumbnail(illEl: HTMLElement, r: FotoweProjectSummary) {
+        const isGray = normalizeColorModeValue(r.color_mode ?? r.colorMode ?? r.color) === 'grayscale';
+
+        const mountMiniSheetFallback = () => {
+          illEl.innerHTML = '';
+          const firstAb =
+            (Array.isArray(r.artboards) && r.artboards[0]) ||
+            (Array.isArray(r.canvas_json?.artboards) && r.canvas_json.artboards[0]) ||
+            null;
+          const tplCandidate = String(
+            firstAb?.t || firstAb?.template || r.paperSize || r.canvas_json?.paperSize || '4R'
+          ).toUpperCase();
+          const paperSpec = P[tplCandidate] || P['4R'];
+          const rawSz = Number(firstAb?.s ?? firstAb?.size_index ?? 1);
+          const sizeSpec = S[Number.isFinite(rawSz) && S[rawSz] ? rawSz : 1] || S[1];
+          const L = layout(paperSpec, sizeSpec);
+          const cols = Math.max(1, L.cols || 2);
+          const rows = Math.max(1, L.rows || 2);
+          const totalSlots = Math.max(1, cols * rows);
+
+          const sheet = document.createElement('div');
+          sheet.className = 'mini-paper-sheet';
+          sheet.style.aspectRatio = `${paperSpec.w} / ${paperSpec.h}`;
+          if (isGray) {
+            sheet.style.filter = 'grayscale(100%)';
+          }
+
+          const gridEl = document.createElement('div');
+          gridEl.className = 'mini-paper-grid';
+          gridEl.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+          gridEl.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
+
+          const slotsArr = Array.isArray(firstAb?.slots) ? firstAb.slots : [];
+          for (let idx = 0; idx < totalSlots; idx++) {
+            const slotEl = document.createElement('div');
+            slotEl.className = 'mini-paper-slot';
+            const slotData = slotsArr[idx];
+            const slotUrl =
+              resolveSlotPreviewUrl(slotData) || (idx === 0 ? r.fallback_preview_url || '' : '');
+            if (slotUrl) {
+              slotEl.classList.add('is-filled');
+              const slotImg = document.createElement('img');
+              slotImg.className = 'mini-paper-slot-img';
+              slotImg.loading = 'lazy';
+              slotImg.alt = '';
+              slotImg.onerror = () => {
+                slotImg.remove();
+                slotEl.classList.remove('is-filled');
+              };
+              slotImg.src = slotUrl;
+              slotEl.appendChild(slotImg);
+            }
+            gridEl.appendChild(slotEl);
+          }
+
+          sheet.appendChild(gridEl);
+          illEl.appendChild(sheet);
+        };
+
+        const thumbSrc = typeof r.thumbnail_url === 'string' ? r.thumbnail_url.trim() : '';
+        if (thumbSrc) {
+          const img = document.createElement('img');
+          img.loading = 'lazy';
+          img.alt = r.name || 'Preview Project';
+          img.style.objectFit = 'contain';
+          if (isGray) {
+            img.style.filter = 'grayscale(100%)';
+          }
+          let fellBack = false;
+          const triggerFallback = () => {
+            if (fellBack) return;
+            fellBack = true;
+            mountMiniSheetFallback();
+          };
+          img.onerror = triggerFallback;
+          img.onload = () => {
+            if (img.naturalWidth === 0) triggerFallback();
+          };
+          img.src = thumbSrc;
+          illEl.appendChild(img);
+          if (img.complete && img.naturalWidth === 0) {
+            triggerFallback();
+          }
+        } else {
+          mountMiniSheetFallback();
+        }
+      }
+
       visibleProjects.forEach((r) => {
         const d = document.createElement('div');
         d.className = 'tc pjc';
         d.tabIndex = 0;
 
-        const thumbHtml = r.thumbnail_url
-          ? `<div class="ill"><img src="${esc(r.thumbnail_url)}" alt="${esc(r.name)}" loading="lazy" /></div>`
-          : `<div class="ill"><svg viewBox="0 0 101.6 152.4"><rect width="101.6" height="152.4" fill="#fff"/><rect x="18" y="22" width="30" height="40" fill="#c9d3e6"/><rect x="54" y="22" width="30" height="40" fill="#c9d3e6"/><rect x="18" y="68" width="30" height="40" fill="#c9d3e6"/><rect x="54" y="68" width="30" height="40" fill="#c9d3e6"/></svg></div>`;
-
         d.innerHTML =
           (r.can_delete
             ? '<button type="button" class="b pd" title="Hapus project" aria-label="Hapus project">✕</button>'
             : '') +
-          thumbHtml +
+          '<div class="ill"></div>' +
           '<div class="tn"></div><div class="td"></div><div class="tf"><span></span><span class="go">Buka →</span></div>';
+
+        const illEl = d.querySelector('.ill') as HTMLElement | null;
+        if (illEl) {
+          renderProjectCardThumbnail(illEl, r);
+        }
 
         d.querySelector('.tn')!.textContent = r.name;
         d.querySelector('.td')!.textContent =
