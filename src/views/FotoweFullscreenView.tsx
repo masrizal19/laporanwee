@@ -2078,6 +2078,9 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         dpi: targetProj.dpi,
         colorMode,
         color_mode: colorMode,
+        visibility: targetProj.visibility,
+        shared_editors: selectedEditors,
+        permissions: targetProj.permissions || [],
         artboards: artboardsPayload,
       });
 
@@ -2109,6 +2112,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           color_mode: colorMode,
           paperSize,
           dpi: targetProj.dpi,
+          visibility: targetProj.visibility,
+          shared_editors: selectedEditors,
         },
         color: colorMode,
         colorMode,
@@ -2147,6 +2152,15 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         persistLastActiveProjectId(persistedId);
       }
 
+      if (resSummary.visibility === 'private' || resSummary.visibility === 'workspace') {
+        targetProj.visibility = resSummary.visibility;
+      }
+      if (Array.isArray(resSummary.shared_editors)) {
+        targetProj.sharedEditors = resSummary.shared_editors;
+      }
+      if (Array.isArray(resSummary.permissions) && resSummary.permissions.length > 0) {
+        targetProj.permissions = resSummary.permissions;
+      }
       if (resSummary.thumbnail_url) {
         targetProj.thumbnailUrl = resSummary.thumbnail_url;
       }
@@ -3024,18 +3038,31 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         return;
       }
       const targetProj = proj;
-      let selectedVisibility: 'workspace' | 'private' = targetProj.visibility;
+      let selectedVisibility: 'workspace' | 'private' =
+        targetProj.visibility === 'private' ? 'private' : 'workspace';
       const uidByEmail = new Map<string, number | null>();
+      const editorEmails = new Set<string>();
+      const editorIds = new Set<string>();
+
       (targetProj.permissions || []).forEach((p) => {
-        if (p.user_email) {
-          uidByEmail.set(p.user_email.toLowerCase(), p.user_id ?? null);
+        const pEmail = String(p.user_email ?? (p as any).email ?? '').trim().toLowerCase();
+        const pIdNum = p.user_id != null && Number(p.user_id) > 0 ? Number(p.user_id) : null;
+        if (pEmail) {
+          uidByEmail.set(pEmail, pIdNum);
+        }
+        const perm = String(p.permission || '').trim().toLowerCase();
+        if (['editor', 'edit', 'admin', 'owner'].includes(perm)) {
+          if (pEmail) editorEmails.add(pEmail);
+          if (pIdNum) editorIds.add(String(pIdNum));
         }
       });
-      const editorEmails = new Set<string>(
-        (targetProj.permissions || [])
-          .filter((p) => p.permission === 'editor')
-          .map((p) => p.user_email.toLowerCase())
-      );
+
+      (targetProj.sharedEditors || []).forEach((v) => {
+        const clean = String(v ?? '').trim().toLowerCase();
+        if (!clean) return;
+        if (clean.includes('@')) editorEmails.add(clean);
+        else editorIds.add(clean);
+      });
 
       const ov = modal({
         title: 'Izin Akses Workspace',
@@ -3058,8 +3085,13 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             selectedVisibility = v === 'private' ? 'private' : 'workspace';
           }
         },
-        ok: () => {
-          const listEl = ov.querySelector('#permBox');
+        ok: (modalOv) => {
+          const visFromDom = sv(modalOv, 'vis');
+          if (visFromDom === 'private' || visFromDom === 'workspace') {
+            selectedVisibility = visFromDom;
+          }
+
+          const listEl = modalOv.querySelector('#permBox');
           if (listEl) {
             listEl.querySelectorAll<HTMLButtonElement>('[data-email]').forEach((btn) => {
               const email = (btn.dataset.email || '').toLowerCase();
@@ -3113,8 +3145,21 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             )
             .then((resSummary) => {
               if (disposed) return;
+              targetProj.visibility =
+                resSummary.visibility === 'private' ? 'private' : 'workspace';
+              targetProj.sharedEditors = Array.isArray(resSummary.shared_editors)
+                ? resSummary.shared_editors
+                : selectedEditors;
+              targetProj.permissions =
+                Array.isArray(resSummary.permissions) && resSummary.permissions.length > 0
+                  ? resSummary.permissions
+                  : nextPermissions;
+              if (typeof resSummary.version === 'number') {
+                targetProj.version = resSummary.version;
+              }
               const mergedSummary = buildSummaryFromProj(targetProj, Date.now(), resSummary);
               upsertSummary(mergedSummary);
+              renderProjects();
               toast('Izin akses workspace berhasil disimpan');
             })
             .catch((err: any) => {
@@ -3148,7 +3193,12 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         others.forEach((m) => {
           const emailVal = String(m.email || '').trim();
           const emailLower = emailVal.toLowerCase();
+          const memberIdStr = m.id ? String(m.id).trim() : '';
           if (m.id) uidByEmail.set(emailLower, Number(m.id));
+          if (memberIdStr && editorIds.has(memberIdStr) && emailLower) {
+            editorEmails.add(emailLower);
+          }
+
           const row = document.createElement('div');
           row.className = 'perm-item';
           row.innerHTML =
@@ -3161,14 +3211,24 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           if (m.id) btn.dataset.uid = String(m.id);
 
           const renderToggle = () => {
-            const active = editorEmails.has(emailLower);
+            const active =
+              (Boolean(emailLower) && editorEmails.has(emailLower)) ||
+              (Boolean(memberIdStr) && editorIds.has(memberIdStr));
             btn.className = 'b' + (active ? ' on' : '');
             btn.textContent = active ? 'Editor ✓' : 'Hanya Lihat';
           };
           renderToggle();
           btn.onclick = () => {
-            if (editorEmails.has(emailLower)) editorEmails.delete(emailLower);
-            else editorEmails.add(emailLower);
+            const currentlyActive =
+              (Boolean(emailLower) && editorEmails.has(emailLower)) ||
+              (Boolean(memberIdStr) && editorIds.has(memberIdStr));
+            if (currentlyActive) {
+              if (emailLower) editorEmails.delete(emailLower);
+              if (memberIdStr) editorIds.delete(memberIdStr);
+            } else {
+              if (emailLower) editorEmails.add(emailLower);
+              if (memberIdStr) editorIds.add(memberIdStr);
+            }
             renderToggle();
           };
           box.appendChild(row);

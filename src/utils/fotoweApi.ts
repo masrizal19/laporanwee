@@ -36,6 +36,9 @@ export interface FotoweCanvasJsonPayload {
   color_mode: FotoweColorMode;
   paperSize?: string;
   dpi?: number;
+  visibility?: 'workspace' | 'private';
+  shared_editors?: Array<string | number>;
+  permissions?: FotowePermissionEntry[];
   artboards: FotoweArtboardPayload[];
 }
 
@@ -455,6 +458,7 @@ function extractSharedEditorsList(raw: any, envelope?: any): string[] {
   const rawCanvas = parseJsonObject(raw?.canvas_json);
   const envProjCanvas = parseJsonObject(envelope?.project?.canvas_json);
   const rawPp = parseJsonObject(raw?.pp);
+  const envPp = parseJsonObject(envelope?.project?.pp ?? envelope?.data?.pp);
   const candidates = [
     raw?.shared_editors,
     raw?.sharedEditors,
@@ -462,9 +466,12 @@ function extractSharedEditorsList(raw: any, envelope?: any): string[] {
     envelope?.project?.sharedEditors,
     envelope?.data?.shared_editors,
     envelope?.data?.sharedEditors,
+    envelope?.shared_editors,
+    envelope?.sharedEditors,
     rawCanvas?.shared_editors,
     envProjCanvas?.shared_editors,
     rawPp?.shared_editors,
+    envPp?.shared_editors,
   ];
   const out = new Set<string>();
   for (const cand of candidates) {
@@ -490,11 +497,18 @@ function extractSharedEditorsList(raw: any, envelope?: any): string[] {
 
 function extractPermissionsList(raw: any, envelope?: any): FotowePermissionEntry[] {
   const rawCanvas = parseJsonObject(raw?.canvas_json);
+  const envProjCanvas = parseJsonObject(envelope?.project?.canvas_json);
+  const rawPp = parseJsonObject(raw?.pp);
+  const envPp = parseJsonObject(envelope?.project?.pp ?? envelope?.data?.pp);
   const candidates = [
     raw?.permissions,
     envelope?.project?.permissions,
     envelope?.data?.permissions,
+    envelope?.permissions,
     rawCanvas?.permissions,
+    envProjCanvas?.permissions,
+    rawPp?.permissions,
+    envPp?.permissions,
   ];
   for (const cand of candidates) {
     const arr = parseArrayLike(cand);
@@ -505,6 +519,31 @@ function extractPermissionsList(raw: any, envelope?: any): FotowePermissionEntry
     if (arr) return arr;
   }
   return [];
+}
+
+function resolveVisibility(raw: any, envelope?: any): 'workspace' | 'private' {
+  const rawCanvas = parseJsonObject(raw?.canvas_json);
+  const envProjCanvas = parseJsonObject(envelope?.project?.canvas_json);
+  const rawPp = parseJsonObject(raw?.pp);
+  const envPp = parseJsonObject(envelope?.project?.pp ?? envelope?.data?.pp);
+  const candidates = [
+    raw?.visibility,
+    envelope?.project?.visibility,
+    envelope?.data?.visibility,
+    envelope?.visibility,
+    rawCanvas?.visibility,
+    envProjCanvas?.visibility,
+    rawPp?.visibility,
+    envPp?.visibility,
+  ];
+  for (const cand of candidates) {
+    if (typeof cand === 'string') {
+      const clean = cand.trim().toLowerCase();
+      if (clean === 'private') return 'private';
+      if (clean === 'workspace') return 'workspace';
+    }
+  }
+  return 'workspace';
 }
 
 export function resolveProjectAccess(
@@ -555,7 +594,7 @@ export function resolveProjectAccess(
   const inPerms = permList.some((p: any) => {
     if (!p || typeof p !== 'object') return false;
     const permRole = String(p?.permission ?? p?.role ?? '').trim().toLowerCase();
-    if (!['editor', 'admin', 'owner'].includes(permRole)) return false;
+    if (!['editor', 'edit', 'admin', 'owner'].includes(permRole)) return false;
     const pEmail = String(p?.user_email ?? p?.email ?? '').trim().toLowerCase();
     const pIdRaw = String(p?.user_id ?? p?.id ?? '').trim();
     const pId = pIdRaw && pIdRaw !== '0' ? pIdRaw : '';
@@ -748,7 +787,7 @@ function normalizeProjectSummary(
     ),
     fallback_preview_url: fallbackPreviewUrl,
     artboards: normalizedArtboards,
-    visibility: raw?.visibility === 'private' ? 'private' : 'workspace',
+    visibility: resolveVisibility(raw, envelope),
     version: typeof raw?.version === 'number' ? raw.version : 1,
     owner_user_id: ownerId,
     user_id: ownerId,
@@ -1243,36 +1282,87 @@ export const fotoweApi = {
     userOverride?: Partial<FotoweCurrentUser> | null
   ): Promise<FotoweProjectSummary> {
     const user = getCurrentFotoweUser(userOverride);
-    const bodyStr = JSON.stringify({
-      ...payload,
-      project_id: payload.id,
-      user_id: user.id || undefined,
-      email: user.email || undefined,
+    const wireBodyObj = {
+      id: payload.id,
+      visibility: payload.visibility,
+      shared_editors: payload.shared_editors,
+      permissions: payload.permissions ?? [],
       explicit_save: payload.explicit_save ?? true,
-    });
-    const { json } = await fetchJsonWithFallback(
-      [
-        `${FOTOWE_API_BASE}/projects/update.php`,
-        `${FOTOWE_API_BASE}/update.php`,
-      ],
-      () => ({
-        method: 'POST',
-        headers: authHeaders({ 'Content-Type': 'application/json' }, user.email),
-        body: bodyStr,
-      })
-    );
+    };
+    const bodyStr = JSON.stringify(wireBodyObj);
+    let responseJson: any = null;
 
-    const raw = json?.project ?? json?.data ?? payload;
-    return normalizeProjectSummary(
-      {
-        ...payload,
-        ...(typeof raw === 'object' && raw ? raw : {}),
-        shared_editors: raw?.shared_editors ?? payload.shared_editors,
-        permissions: raw?.permissions ?? payload.permissions,
-      },
-      json,
-      userOverride
-    );
+    try {
+      const { json } = await fetchJsonWithFallback(
+        [
+          `${FOTOWE_API_BASE}/create.php`,
+          `${FOTOWE_API_BASE}/projects/create.php`,
+        ],
+        () => ({
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }, user.email),
+          body: bodyStr,
+        })
+      );
+      responseJson = json;
+
+      if (json?.data?.already_exists === true) {
+        const updateBody = JSON.stringify({
+          ...wireBodyObj,
+          project_id: payload.id,
+          name: payload.name,
+          user_id: user.id || undefined,
+          email: user.email || undefined,
+        });
+        const updated = await fetchJsonWithFallback(
+          [
+            `${FOTOWE_API_BASE}/update.php`,
+            `${FOTOWE_API_BASE}/projects/update.php`,
+          ],
+          () => ({
+            method: 'POST',
+            headers: authHeaders({ 'Content-Type': 'application/json' }, user.email),
+            body: updateBody,
+          })
+        );
+        responseJson = updated.json;
+      }
+    } catch {
+      const updateBody = JSON.stringify({
+        ...wireBodyObj,
+        project_id: payload.id,
+        name: payload.name,
+        user_id: user.id || undefined,
+        email: user.email || undefined,
+      });
+      const updated = await fetchJsonWithFallback(
+        [
+          `${FOTOWE_API_BASE}/update.php`,
+          `${FOTOWE_API_BASE}/projects/update.php`,
+        ],
+        () => ({
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }, user.email),
+          body: updateBody,
+        })
+      );
+      responseJson = updated.json;
+    }
+
+    const serverProj =
+      responseJson?.project ?? responseJson?.data?.project ?? responseJson?.data ?? {};
+    const hasServerPerms =
+      Array.isArray(serverProj?.permissions) || typeof serverProj?.permissions === 'string';
+    const hasServerShared =
+      Array.isArray(serverProj?.shared_editors) || typeof serverProj?.shared_editors === 'string';
+    const mergedRaw = {
+      ...payload,
+      ...(typeof serverProj === 'object' && serverProj ? serverProj : {}),
+      visibility: serverProj?.visibility ?? payload.visibility,
+      shared_editors: hasServerShared ? serverProj.shared_editors : payload.shared_editors,
+      permissions: hasServerPerms ? serverProj.permissions : payload.permissions,
+    };
+    return normalizeProjectSummary(mergedRaw, responseJson, userOverride);
   },
 
   async createProject(payload: {
