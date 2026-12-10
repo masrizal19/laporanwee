@@ -158,13 +158,16 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       ownerEmail?: string;
       isOwner: boolean;
       isAdmin?: boolean;
+      isEditor?: boolean;
       canEdit: boolean;
+      isReadOnly: boolean;
       canDelete: boolean;
       canManagePermissions: boolean;
       accessRole: 'admin' | 'owner' | 'editor' | 'viewer';
       visibility: 'workspace' | 'private';
       version?: number;
       thumbnailUrl?: string | null;
+      sharedEditors?: Array<string | number>;
       permissions: FotowePermissionEntry[];
       isRemotePersisted: boolean;
     }
@@ -365,13 +368,30 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     function canModify(): boolean {
       if (!proj) return false;
       const cu = resolveCurrentUser();
-      if ((cu.email || '').toLowerCase() === 'rizalsaragih498@gmail.com') return true;
-      return Boolean(proj.canEdit || proj.isOwner || proj.isAdmin);
+      const access = resolveProjectAccess(
+        {
+          owner_user_id: proj.ownerUserId,
+          owner_email: proj.ownerEmail,
+          owner_name: proj.ownerName,
+          is_owner: proj.isOwner,
+          is_admin: proj.isAdmin,
+          is_editor: proj.isEditor,
+          can_edit: proj.canEdit,
+          shared_editors: proj.sharedEditors || [],
+          permissions: proj.permissions || [],
+        },
+        cu
+      );
+      proj.canEdit = access.canEdit;
+      proj.isEditor = access.isEditor;
+      proj.isReadOnly = !access.canEdit;
+      return access.canEdit;
     }
     function roleLabel(r: FotoweProjectSummary): string {
-      if (r.is_owner) return 'Milik Anda';
-      if (r.access_role === 'admin' || r.is_admin) return 'Admin';
-      if (r.can_edit) return 'Editor';
+      const access = resolveProjectAccess(r, resolveCurrentUser());
+      if (access.isOwner) return 'Pemilik';
+      if (access.isAdmin) return 'Admin';
+      if (access.canEdit) return 'Editor';
       return 'Hanya Lihat';
     }
 
@@ -776,7 +796,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             ? 'Pemilik'
             : proj.isAdmin || proj.accessRole === 'admin'
             ? 'Admin'
-            : proj.canEdit
+            : editable
             ? 'Editor'
             : 'Hanya Lihat'
         )}</dd>` +
@@ -1829,6 +1849,13 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       const serializedArtboards = serializeArtboards(targetProj);
       const colorMode: FotoweColorMode = targetProj.colorMode === 'grayscale' ? 'grayscale' : 'rgb';
       const firstPaper = targetProj.artboards[0]?.t || serverSummary?.paperSize || '4R';
+      const resolvedEditors =
+        targetProj.sharedEditors && targetProj.sharedEditors.length > 0
+          ? targetProj.sharedEditors
+          : (targetProj.permissions || [])
+              .filter((p) => ['editor', 'admin', 'owner'].includes(String(p.permission || '').toLowerCase()))
+              .map((p) => p.user_email || p.user_id || '')
+              .filter(Boolean);
       return {
         id: targetProj.id,
         name: targetProj.name,
@@ -1853,10 +1880,14 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         owner_email: serverSummary?.owner_email ?? targetProj.ownerEmail ?? '',
         is_owner: serverSummary?.is_owner ?? targetProj.isOwner,
         is_admin: serverSummary?.is_admin ?? targetProj.isAdmin,
+        is_editor: serverSummary?.is_editor ?? targetProj.isEditor,
         can_edit: serverSummary?.can_edit ?? targetProj.canEdit,
+        is_read_only: !(serverSummary?.can_edit ?? targetProj.canEdit),
         can_delete: serverSummary?.can_delete ?? targetProj.canDelete,
         can_manage_permissions: serverSummary?.can_manage_permissions ?? targetProj.canManagePermissions,
         access_role: serverSummary?.access_role ?? targetProj.accessRole,
+        shared_editors: serverSummary?.shared_editors ?? resolvedEditors,
+        permissions: serverSummary?.permissions ?? targetProj.permissions,
         saved: savedTs,
       };
     }
@@ -2033,9 +2064,13 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       const widthPx = Math.round((activePaper.w * targetProj.dpi) / 25.4);
       const heightPx = Math.round((activePaper.h * targetProj.dpi) / 25.4);
       const colorMode: FotoweColorMode = targetProj.colorMode === 'grayscale' ? 'grayscale' : 'rgb';
-      const selectedEditors = (targetProj.permissions || [])
-        .filter((p) => p.permission === 'editor' && p.user_email)
+      const selectedEditorsFromPerms = (targetProj.permissions || [])
+        .filter((p) => ['editor', 'admin', 'owner'].includes(String(p.permission || '').toLowerCase()) && p.user_email)
         .map((p) => p.user_email.toLowerCase());
+      const selectedEditors =
+        selectedEditorsFromPerms.length > 0
+          ? selectedEditorsFromPerms
+          : (targetProj.sharedEditors || []).map((v) => String(v).trim().toLowerCase()).filter(Boolean);
       const currentProjectId = getActiveProjectId(targetProj);
       const cu = resolveCurrentUser();
       const canvasJsonString = JSON.stringify({
@@ -2051,7 +2086,9 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         project_id: currentProjectId || 0,
         user_id: cu.id || targetProj.ownerUserId || 0,
         email: cu.email || targetProj.ownerEmail || '',
-        owner_name: cu.full_name || cu.name || targetProj.ownerName || '',
+        owner_user_id: targetProj.ownerUserId || cu.id || 0,
+        owner_email: targetProj.ownerEmail || cu.email || '',
+        owner_name: targetProj.ownerName || cu.full_name || cu.name || '',
         title: targetProj.name,
         name: targetProj.name,
         explicit_save: true,
@@ -2198,7 +2235,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
       const isAdminUser = (resolveCurrentUser().email || '').toLowerCase() === 'rizalsaragih498@gmail.com';
       const pendingList = Array.from(dirtyProjects.values()).filter(
-        (p) => isAdminUser || p.canEdit || p.isOwner || p.isAdmin
+        (p) => isAdminUser || p.canEdit || p.isEditor || p.isOwner || p.isAdmin
       );
       isBatchSaving = true;
       setHomeBarLoading(true);
@@ -2441,14 +2478,22 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           ownerEmail: detail.owner_email,
           isOwner: access.isOwner,
           isAdmin: access.isAdmin,
+          isEditor: access.isEditor,
           canEdit: access.canEdit,
+          isReadOnly: !access.canEdit,
           canDelete: access.canDelete,
           canManagePermissions: access.canManagePermissions,
           accessRole: access.accessRole,
           visibility: detail.visibility === 'private' ? 'private' : 'workspace',
           version: detail.version || 1,
           thumbnailUrl: detail.thumbnail_url || null,
-          permissions: Array.isArray(detail.permissions) ? detail.permissions : [],
+          sharedEditors: access.sharedEditors,
+          permissions:
+            access.permissions.length > 0
+              ? access.permissions
+              : Array.isArray(detail.permissions)
+              ? detail.permissions
+              : [],
           artboards: hydratedArtboards,
           isRemotePersisted: true,
         },
@@ -2952,11 +2997,14 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             ownerName: me?.name || me?.email || 'Anda',
             ownerEmail: me?.email || '',
             isOwner: true,
+            isEditor: false,
             canEdit: true,
+            isReadOnly: false,
             canDelete: true,
             canManagePermissions: true,
             accessRole: 'owner',
             visibility: 'workspace',
+            sharedEditors: [],
             permissions: [],
             isRemotePersisted: false,
           };
@@ -3030,6 +3078,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           }));
 
           targetProj.visibility = selectedVisibility;
+          targetProj.sharedEditors = selectedEditors;
           targetProj.permissions = nextPermissions;
 
           const currentProjectId = getActiveProjectId(targetProj);
@@ -3051,17 +3100,20 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           }
 
           fotoweApi
-            .updatePermissions({
-              id: currentProjectId,
-              name: targetProj.name,
-              explicit_save: true,
-              visibility: selectedVisibility,
-              shared_editors: selectedEditors,
-              permissions: nextPermissions,
-            })
-            .then(() => {
+            .updatePermissions(
+              {
+                id: currentProjectId,
+                name: targetProj.name,
+                explicit_save: true,
+                visibility: selectedVisibility,
+                shared_editors: selectedEditors,
+                permissions: nextPermissions,
+              },
+              resolveCurrentUser()
+            )
+            .then((resSummary) => {
               if (disposed) return;
-              const mergedSummary = buildSummaryFromProj(targetProj, Date.now());
+              const mergedSummary = buildSummaryFromProj(targetProj, Date.now(), resSummary);
               upsertSummary(mergedSummary);
               toast('Izin akses workspace berhasil disimpan');
             })
@@ -3304,7 +3356,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         say('');
       } else {
         if (proj) {
-          if (proj.canEdit && (!proj.isRemotePersisted || savedSig !== sig())) {
+          if (canModify() && (!proj.isRemotePersisted || savedSig !== sig())) {
             dirtyProjects.set(String(proj.id), proj);
           }
           refreshList({ silent: true });

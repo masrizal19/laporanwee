@@ -137,10 +137,14 @@ export interface FotoweProjectSummary {
   owner_email: string;
   is_owner: boolean;
   is_admin?: boolean;
+  is_editor?: boolean;
   can_edit: boolean;
+  is_read_only?: boolean;
   can_delete: boolean;
   can_manage_permissions: boolean;
   access_role: 'admin' | 'owner' | 'editor' | 'viewer';
+  shared_editors?: Array<string | number>;
+  permissions?: FotowePermissionEntry[];
   saved: number;
   updated_at?: string;
 }
@@ -167,16 +171,14 @@ export interface UploadedFotowePhoto {
 
 function authHeaders(extra?: Record<string, string>, emailOverride?: string): Record<string, string> {
   const token = getActiveToken();
-  const userEmail = (emailOverride || getCurrentFotoweUser().email || '').trim();
+  const userEmail = (emailOverride ?? getCurrentFotoweUser().email ?? '').trim();
   const headers: Record<string, string> = {
     Accept: 'application/json',
+    'X-Admin-Email': userEmail,
     ...extra,
   };
   if (token) {
     headers.Authorization = `Bearer ${token}`;
-  }
-  if (userEmail) {
-    headers['X-Admin-Email'] = userEmail;
   }
   return headers;
 }
@@ -440,36 +442,105 @@ function extractArtboardsArray(raw: any, envelope?: any): any[] {
   return [];
 }
 
+function isTruthyFlag(val: unknown): boolean {
+  if (val === true || val === 1) return true;
+  if (typeof val === 'string') {
+    const clean = val.trim().toLowerCase();
+    return clean === '1' || clean === 'true' || clean === 'yes';
+  }
+  return false;
+}
+
+function extractSharedEditorsList(raw: any, envelope?: any): string[] {
+  const rawCanvas = parseJsonObject(raw?.canvas_json);
+  const envProjCanvas = parseJsonObject(envelope?.project?.canvas_json);
+  const rawPp = parseJsonObject(raw?.pp);
+  const candidates = [
+    raw?.shared_editors,
+    raw?.sharedEditors,
+    envelope?.project?.shared_editors,
+    envelope?.project?.sharedEditors,
+    envelope?.data?.shared_editors,
+    envelope?.data?.sharedEditors,
+    rawCanvas?.shared_editors,
+    envProjCanvas?.shared_editors,
+    rawPp?.shared_editors,
+  ];
+  const out = new Set<string>();
+  for (const cand of candidates) {
+    if (!cand) continue;
+    const arr = parseArrayLike(cand);
+    if (arr) {
+      arr.forEach((item) => {
+        const clean = String(item ?? '').trim().toLowerCase();
+        if (clean) out.add(clean);
+      });
+      continue;
+    }
+    if (typeof cand === 'string') {
+      cand
+        .split(/[\s,;]+/)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+        .forEach((s) => out.add(s));
+    }
+  }
+  return Array.from(out);
+}
+
+function extractPermissionsList(raw: any, envelope?: any): FotowePermissionEntry[] {
+  const rawCanvas = parseJsonObject(raw?.canvas_json);
+  const candidates = [
+    raw?.permissions,
+    envelope?.project?.permissions,
+    envelope?.data?.permissions,
+    rawCanvas?.permissions,
+  ];
+  for (const cand of candidates) {
+    const arr = parseArrayLike(cand);
+    if (arr && arr.length > 0) return arr;
+  }
+  for (const cand of candidates) {
+    const arr = parseArrayLike(cand);
+    if (arr) return arr;
+  }
+  return [];
+}
+
 export function resolveProjectAccess(
   raw: any,
-  userOverride?: Partial<FotoweCurrentUser> | null
+  userOverride?: Partial<FotoweCurrentUser> | null,
+  envelope?: any
 ): {
   isAdmin: boolean;
   isOwner: boolean;
+  isEditor: boolean;
   canEdit: boolean;
+  isReadOnly: boolean;
   canDelete: boolean;
   canManagePermissions: boolean;
   accessRole: FotoweProjectSummary['access_role'];
+  sharedEditors: string[];
+  permissions: FotowePermissionEntry[];
 } {
   const currentUser = getCurrentFotoweUser(userOverride);
-  const currentEmailLower = currentUser.email.toLowerCase();
-  const currentNameLower = (currentUser.full_name || currentUser.name).toLowerCase();
+  const myEmail = (currentUser.email || '').trim().toLowerCase();
+  const rawMyId = String(currentUser.id ?? '').trim();
+  const myId = rawMyId && rawMyId !== '0' ? rawMyId : '';
+  const currentNameLower = (currentUser.full_name || currentUser.name || '').trim().toLowerCase();
 
   const isAdmin =
-    currentEmailLower === 'rizalsaragih498@gmail.com' ||
-    raw?.is_admin === true ||
-    raw?.is_admin === 1 ||
-    raw?.is_admin === '1';
+    myEmail === 'rizalsaragih498@gmail.com' ||
+    isTruthyFlag(raw?.is_admin);
 
   const ownerId = Number(raw?.owner_user_id ?? raw?.user_id ?? 0) || 0;
   const ownerEmailLower = String(raw?.owner_email ?? raw?.user_email ?? raw?.email ?? '').trim().toLowerCase();
   const ownerNameLower = String(raw?.author_name ?? raw?.owner_name ?? raw?.user_name ?? '').trim().toLowerCase();
 
   const hasServerOwnerFlag = raw?.is_owner !== undefined && raw?.is_owner !== null;
-  const serverIsOwner =
-    raw?.is_owner === true || raw?.is_owner === 1 || raw?.is_owner === '1' || raw?.is_owner === 'true';
+  const serverIsOwner = isTruthyFlag(raw?.is_owner);
   const idMatches = ownerId > 0 && currentUser.id > 0 && ownerId === currentUser.id;
-  const emailMatches = Boolean(ownerEmailLower && currentEmailLower && ownerEmailLower === currentEmailLower);
+  const emailMatches = Boolean(ownerEmailLower && myEmail && ownerEmailLower === myEmail);
   const nameMatches = Boolean(ownerNameLower && currentNameLower && ownerNameLower === currentNameLower);
 
   const isOwner =
@@ -479,14 +550,42 @@ export function resolveProjectAccess(
     nameMatches ||
     (!hasServerOwnerFlag && ownerId === 0 && !ownerEmailLower && !ownerNameLower);
 
-  const serverCanEdit =
-    raw?.can_edit === true || raw?.can_edit === 1 || raw?.can_edit === '1' || raw?.can_edit === 'true';
-  const serverCanDelete =
-    raw?.can_delete === true || raw?.can_delete === 1 || raw?.can_delete === '1' || raw?.can_delete === 'true';
+  const sharedList = extractSharedEditorsList(raw, envelope);
+  const permList = extractPermissionsList(raw, envelope);
+  const inPerms = permList.some((p: any) => {
+    if (!p || typeof p !== 'object') return false;
+    const permRole = String(p?.permission ?? p?.role ?? '').trim().toLowerCase();
+    if (!['editor', 'admin', 'owner'].includes(permRole)) return false;
+    const pEmail = String(p?.user_email ?? p?.email ?? '').trim().toLowerCase();
+    const pIdRaw = String(p?.user_id ?? p?.id ?? '').trim();
+    const pId = pIdRaw && pIdRaw !== '0' ? pIdRaw : '';
+    return Boolean((myEmail && pEmail && pEmail === myEmail) || (myId && pId && pId === myId));
+  });
 
-  const canEdit = isAdmin || isOwner || serverCanEdit;
+  const serverCanEdit = isTruthyFlag(raw?.can_edit);
+  const serverIsEditor =
+    isTruthyFlag(raw?.is_editor) ||
+    String(raw?.access_role ?? '').trim().toLowerCase() === 'editor';
+  const inSharedEditors = Boolean(
+    (myEmail && sharedList.includes(myEmail)) ||
+    (myId && sharedList.includes(myId))
+  );
+  const isEditor = serverIsEditor || inSharedEditors || inPerms;
+
+  const canEdit = Boolean(
+    serverCanEdit ||
+    serverIsEditor ||
+    isOwner ||
+    isAdmin ||
+    myEmail === 'rizalsaragih498@gmail.com' ||
+    inSharedEditors ||
+    inPerms
+  );
+  const isReadOnly = !canEdit;
+
+  const serverCanDelete = isTruthyFlag(raw?.can_delete);
   const canDelete = isAdmin || isOwner || serverCanDelete;
-  const canManagePermissions = isAdmin || isOwner || Boolean(raw?.can_manage_permissions);
+  const canManagePermissions = isAdmin || isOwner || isTruthyFlag(raw?.can_manage_permissions);
   const accessRole: FotoweProjectSummary['access_role'] = isOwner
     ? 'owner'
     : isAdmin
@@ -495,7 +594,18 @@ export function resolveProjectAccess(
     ? 'editor'
     : 'viewer';
 
-  return { isAdmin, isOwner, canEdit, canDelete, canManagePermissions, accessRole };
+  return {
+    isAdmin,
+    isOwner,
+    isEditor,
+    canEdit,
+    isReadOnly,
+    canDelete,
+    canManagePermissions,
+    accessRole,
+    sharedEditors: sharedList,
+    permissions: permList,
+  };
 }
 
 function normalizeArtboardsPayload(rawArtboards: any[], fallbackPaper: string): FotoweArtboardPayload[] {
@@ -592,7 +702,7 @@ function normalizeProjectSummary(
     if (!Number.isNaN(parsed)) savedTs = parsed;
   }
 
-  const access = resolveProjectAccess(raw, userOverride);
+  const access = resolveProjectAccess(raw, userOverride, envelope);
 
   const rawName = String(raw?.name ?? raw?.title ?? '').trim();
   const resolvedColorMode = resolveColorMode(raw, envelope);
@@ -647,10 +757,14 @@ function normalizeProjectSummary(
     owner_email: ownerEmail,
     is_owner: access.isOwner,
     is_admin: access.isAdmin,
+    is_editor: access.isEditor,
     can_edit: access.canEdit,
+    is_read_only: access.isReadOnly,
     can_delete: access.canDelete,
     can_manage_permissions: access.canManagePermissions,
     access_role: access.accessRole,
+    shared_editors: access.sharedEditors,
+    permissions: access.permissions,
     saved: savedTs,
     updated_at: typeof raw?.updated_at === 'string' ? raw.updated_at : undefined,
   };
@@ -672,12 +786,10 @@ function normalizeProjectDetail(
       ? summary.artboards
       : normalizeArtboardsPayload(rawArtboards, fallbackPaper);
 
-  const permissionsRaw =
-    parseArrayLike(raw?.permissions) ||
-    parseArrayLike(envelope?.project?.permissions) ||
-    parseArrayLike(envelope?.data?.permissions) ||
-    [];
-  const permissions: FotowePermissionEntry[] = permissionsRaw;
+  const permissions =
+    summary.permissions && summary.permissions.length > 0
+      ? summary.permissions
+      : extractPermissionsList(raw, envelope);
 
   const { count: detailPhotoCount } = countFilledSlotsInArtboards(artboards);
 
@@ -814,6 +926,8 @@ export interface FotoweSaveProjectPayload {
   permissions?: FotowePermissionEntry[];
   isRemotePersisted?: boolean;
   isOwner?: boolean;
+  owner_user_id?: number;
+  owner_email?: string;
 }
 
 export interface FotoweBatchSaveResult {
@@ -845,11 +959,11 @@ function pickValidProjectId(...candidates: any[]): string | number {
 export const fotoweApi = {
   async listProjects(userOverride?: Partial<FotoweCurrentUser> | null): Promise<FotoweProjectSummary[]> {
     const user = getCurrentFotoweUser(userOverride);
-    const emailQuery = user.email ? `?email=${encodeURIComponent(user.email)}` : '';
+    const identityQuery = `email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
     const { json } = await fetchJsonWithFallback(
       [
-        `${FOTOWE_API_BASE}/read.php${emailQuery}`,
-        `${FOTOWE_API_BASE}/projects/read.php${emailQuery}`,
+        `${FOTOWE_API_BASE}/read.php?${identityQuery}`,
+        `${FOTOWE_API_BASE}/projects/read.php?${identityQuery}`,
       ],
       () => ({
         method: 'GET',
@@ -879,13 +993,13 @@ export const fotoweApi = {
   ): Promise<FotoweProjectDetail> {
     const user = getCurrentFotoweUser(userOverride);
     const encodedId = encodeURIComponent(projectId);
-    const emailQuery = `&email=${encodeURIComponent(user.email || '')}`;
+    const identityQuery = `&email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
     const { json } = await fetchJsonWithFallback(
       [
-        `${FOTOWE_API_BASE}/read.php?id=${encodedId}${emailQuery}`,
-        `${FOTOWE_API_BASE}/projects/detail.php?id=${encodedId}${emailQuery}`,
-        `${FOTOWE_API_BASE}/projects/read.php?id=${encodedId}${emailQuery}`,
-        `${FOTOWE_API_BASE}/detail.php?id=${encodedId}${emailQuery}`,
+        `${FOTOWE_API_BASE}/read.php?id=${encodedId}${identityQuery}`,
+        `${FOTOWE_API_BASE}/projects/detail.php?id=${encodedId}${identityQuery}`,
+        `${FOTOWE_API_BASE}/projects/read.php?id=${encodedId}${identityQuery}`,
+        `${FOTOWE_API_BASE}/detail.php?id=${encodedId}${identityQuery}`,
       ],
       () => ({
         method: 'GET',
@@ -1014,8 +1128,38 @@ export const fotoweApi = {
         artboards: fullArtboards,
         canvas_json: canvasJsonPayload,
         thumbnail_url: inner?.thumbnail_url ?? json?.thumbnail_url ?? thumbUrl,
+        shared_editors: inner?.shared_editors ?? payload.shared_editors,
+        permissions: inner?.permissions ?? payload.permissions,
+        owner_user_id: inner?.owner_user_id ?? payload.owner_user_id ?? resolvedUserId,
+        owner_email: inner?.owner_email ?? payload.owner_email ?? resolvedEmail,
+        owner_name: inner?.owner_name ?? payload.owner_name ?? resolvedOwnerName,
+        is_owner: inner?.is_owner ?? isOwner,
+        is_editor: inner?.is_editor ?? (isOwner === false),
+        can_edit: inner?.can_edit ?? true,
       };
     };
+
+    const isCollaboratorEdit = Boolean(isRemotePersisted && isOwner === false && safeWireId && safeWireId !== 0);
+    if (isCollaboratorEdit) {
+      try {
+        const { json } = await fetchJsonWithFallback(
+          [
+            `${FOTOWE_API_BASE}/update.php`,
+            `${FOTOWE_API_BASE}/projects/update.php`,
+            `${FOTOWE_API_BASE}/create.php`,
+            `${FOTOWE_API_BASE}/projects/create.php`,
+          ],
+          () => ({
+            method: 'POST',
+            headers: authHeaders({ 'Content-Type': 'application/json' }, user.email),
+            body: bodyStr,
+          })
+        );
+        return normalizeProjectSummary(extractSavedRaw(json), json, userOverride);
+      } catch (err) {
+        throw err;
+      }
+    }
 
     try {
       const { json } = await fetchJsonWithFallback(
@@ -1025,7 +1169,7 @@ export const fotoweApi = {
         ],
         () => ({
           method: 'POST',
-          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          headers: authHeaders({ 'Content-Type': 'application/json' }, user.email),
           body: bodyStr,
         })
       );
@@ -1045,17 +1189,17 @@ export const fotoweApi = {
           ],
           () => ({
             method: 'POST',
-            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            headers: authHeaders({ 'Content-Type': 'application/json' }, user.email),
             body: updateBody,
           })
         );
-        return normalizeProjectSummary(extractSavedRaw(updated.json));
+        return normalizeProjectSummary(extractSavedRaw(updated.json), updated.json, userOverride);
       }
 
-      return normalizeProjectSummary(extractSavedRaw(json));
+      return normalizeProjectSummary(extractSavedRaw(json), json, userOverride);
     } catch (err: any) {
-      // If a shared collaborator (non-owner) edits an existing server project and create.php rejects, retry via update.php
-      if (isRemotePersisted && isOwner === false && safeWireId && safeWireId !== 0) {
+      // If an existing server project save fails on create.php, retry via update.php
+      if (isRemotePersisted && safeWireId && safeWireId !== 0) {
         const { json } = await fetchJsonWithFallback(
           [
             `${FOTOWE_API_BASE}/update.php`,
@@ -1063,11 +1207,11 @@ export const fotoweApi = {
           ],
           () => ({
             method: 'POST',
-            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            headers: authHeaders({ 'Content-Type': 'application/json' }, user.email),
             body: bodyStr,
           })
         );
-        return normalizeProjectSummary(extractSavedRaw(json));
+        return normalizeProjectSummary(extractSavedRaw(json), json, userOverride);
       }
       throw err;
     }
@@ -1094,9 +1238,16 @@ export const fotoweApi = {
     return { saved, failed };
   },
 
-  async updatePermissions(payload: FotoweUpdatePermissionsPayload): Promise<FotoweProjectSummary> {
+  async updatePermissions(
+    payload: FotoweUpdatePermissionsPayload,
+    userOverride?: Partial<FotoweCurrentUser> | null
+  ): Promise<FotoweProjectSummary> {
+    const user = getCurrentFotoweUser(userOverride);
     const bodyStr = JSON.stringify({
       ...payload,
+      project_id: payload.id,
+      user_id: user.id || undefined,
+      email: user.email || undefined,
       explicit_save: payload.explicit_save ?? true,
     });
     const { json } = await fetchJsonWithFallback(
@@ -1106,13 +1257,22 @@ export const fotoweApi = {
       ],
       () => ({
         method: 'POST',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        headers: authHeaders({ 'Content-Type': 'application/json' }, user.email),
         body: bodyStr,
       })
     );
 
     const raw = json?.project ?? json?.data ?? payload;
-    return normalizeProjectSummary(raw);
+    return normalizeProjectSummary(
+      {
+        ...payload,
+        ...(typeof raw === 'object' && raw ? raw : {}),
+        shared_editors: raw?.shared_editors ?? payload.shared_editors,
+        permissions: raw?.permissions ?? payload.permissions,
+      },
+      json,
+      userOverride
+    );
   },
 
   async createProject(payload: {
