@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Camera, CheckCircle2, ArrowRight, Grid2X2, Loader2, Disc3 } from 'lucide-react';
+import { Camera, CheckCircle2, ArrowRight, Grid2X2, Loader2, Disc3, Cloud } from 'lucide-react';
 import { REGISTERED_APPS, RegisteredApp } from '../data/appsRegistry';
+import { syncWedriveSession, WEDRIVE_PUBLIC_URL } from '../utils/wedriveApi';
 
 export interface AplikasiViewProps {
   onOpenApp: (app: RegisteredApp) => void;
@@ -26,6 +27,9 @@ export const AplikasiView: React.FC<AplikasiViewProps> = ({
 
   const handleLaunch = (app: RegisteredApp) => {
     if (launchingId) return;
+    if (app.id === 'wedrive') {
+      syncWedriveSession();
+    }
     setLaunchingId(app.id);
     onAddToast?.(`Membuka ${app.name}...`);
 
@@ -136,6 +140,29 @@ export const AplikasiView: React.FC<AplikasiViewProps> = ({
                         </span>
                       </div>
                     </div>
+                  ) : app.iconType === 'drive' ? (
+                    <div className="relative mb-5 flex h-44 w-full items-center justify-center overflow-hidden rounded-[20px] bg-gradient-to-br from-[#2b6fe8] via-[#2159c4] to-[#1a3e94] border border-white/20">
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-4 rounded-xl border border-dashed border-white/25"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute -right-5 -bottom-5 h-24 w-24 rounded-full bg-[#22c97a]/30 blur-xl"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute -left-4 -top-4 h-20 w-20 rounded-full bg-[#e2574c]/30 blur-xl"
+                      />
+                      <div className="relative z-10 flex flex-col items-center gap-2.5 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-105 group-active:scale-95">
+                        <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-white/95 text-[#2b6fe8] shadow-sm border border-white/40">
+                          <Cloud className="h-7 w-7 stroke-[2] text-[#2b6fe8]" aria-hidden="true" />
+                        </div>
+                        <span className="text-xs font-extrabold tracking-tight text-white">
+                          WEDRIVE<span className="text-[#22c97a]">.</span>
+                        </span>
+                      </div>
+                    </div>
                   ) : (
                     <div className="relative mb-5 flex h-44 w-full items-center justify-center overflow-hidden rounded-[20px] bg-gradient-to-br from-[#f6e6cf] via-[#f1d8e4] to-[#d9d3f5] dark:from-[#322846] dark:via-[#2c2238] dark:to-[#22243a] border border-white/60 dark:border-white/10">
                       {/* Viewfinder Corner Framing */}
@@ -176,14 +203,17 @@ export const AplikasiView: React.FC<AplikasiViewProps> = ({
 
                 {/* Action Footer */}
                 <div className="mt-6 pt-4 border-t border-[var(--line)] flex items-center justify-between gap-3">
-                  <button
-                    type="button"
-                    disabled={isLaunching}
+                  <a
+                    href={app.id === 'wedrive' ? WEDRIVE_PUBLIC_URL : app.sourceUrl}
+                    aria-disabled={isLaunching}
                     onClick={(e) => {
+                      e.preventDefault();
                       e.stopPropagation();
                       handleLaunch(app);
                     }}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--dark)] text-[var(--on-dark)] px-5 py-2.5 min-h-[42px] text-sm font-semibold shadow-sm transition-all duration-150 hover:opacity-90 active:scale-[0.98] disabled:opacity-70 cursor-pointer whitespace-nowrap shrink-0"
+                    className={`inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--dark)] text-[var(--on-dark)] px-5 py-2.5 min-h-[42px] text-sm font-semibold shadow-sm transition-all duration-150 hover:opacity-90 active:scale-[0.98] cursor-pointer whitespace-nowrap shrink-0 no-underline ${
+                      isLaunching ? 'opacity-70 pointer-events-none' : ''
+                    }`}
                   >
                     {isLaunching ? (
                       <>
@@ -199,7 +229,7 @@ export const AplikasiView: React.FC<AplikasiViewProps> = ({
                         />
                       </>
                     )}
-                  </button>
+                  </a>
                 </div>
               </article>
             );

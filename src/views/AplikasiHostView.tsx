@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, AlertCircle } from 'lucide-react';
 import { findAppBySlug } from '../data/appsRegistry';
-import { profileService } from '../utils/api';
+import { getStoredToken, profileService } from '../utils/api';
 import { getActiveToken } from '../utils/fotoweApi';
 import { AuthUser } from '../types';
 import { FotoweFullscreenView } from './FotoweFullscreenView';
 import { MusikweFullscreenView } from './MusikweFullscreenView';
+import { WedriveFullscreenView } from './WedriveFullscreenView';
 import '../styles/fotowe.css';
 
 export interface AplikasiHostViewProps {
@@ -110,6 +111,8 @@ export const AplikasiHostView: React.FC<AplikasiHostViewProps> = ({
   const activeUserName = verifiedAccount?.name ?? currentUser?.full_name ?? currentUser?.name;
   const accountKey = String(activeUserId ?? activeUserEmail ?? 'anon');
 
+  const activeAuthToken = getActiveToken() || getStoredToken() || undefined;
+
   if (app.id === 'musikwe') {
     return (
       <MusikweFullscreenView
@@ -117,6 +120,19 @@ export const AplikasiHostView: React.FC<AplikasiHostViewProps> = ({
         userId={activeUserId}
         userEmail={activeUserEmail}
         userName={activeUserName}
+        onBackToLaporanWe={onBackToPrevious || onBackToHub}
+      />
+    );
+  }
+
+  if (app.id === 'wedrive') {
+    return (
+      <WedriveFullscreenView
+        key={`wedrive-${accountKey}`}
+        userId={activeUserId}
+        userEmail={activeUserEmail}
+        userName={activeUserName}
+        authToken={activeAuthToken}
         onBackToLaporanWe={onBackToPrevious || onBackToHub}
       />
     );

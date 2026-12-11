@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WEDRIVE.</title>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;800&display=swap" rel="stylesheet">
+<style>
+:root{--red:#e2574c;--blue:#2b6fe8;--green:#22c97a;--pink:#ec4c89;--bg:#f6f6f7;--ink:#5d6673;--mute:#98a0ab}
+*{box-sizing:border-box;margin:0;padding:0;font-family:Figtree,sans-serif}
+body{background:linear-gradient(90deg,var(--red) 18%,#fff 18%);min-height:100vh;padding:28px;color:var(--ink);font-size:14px}
+button,input{border:0;outline:0;background:none;color:inherit;font-size:inherit}
+button{cursor:pointer;position:relative;overflow:hidden;transition:transform .2s,box-shadow .2s}
+button:active{transform:scale(.95)}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(--blue)}
+.app{display:grid;grid-template-columns:140px 1fr;background:var(--bg);min-height:calc(100vh - 56px);box-shadow:0 20px 60px #0002;max-width:1280px;margin:auto}
+aside{display:flex;flex-direction:column;align-items:center;gap:14px;padding-bottom:20px}
+.logo{background:var(--blue);color:#fff;align-self:stretch;height:110px;border-radius:0 0 40px 0;display:grid;place-content:center;font-weight:800;font-size:20px;box-shadow:0 10px 30px #2b6fe855}
+.fab{width:50px;height:50px;border-radius:50%;background:var(--green);color:#fff;font-size:26px;margin-top:-38px;box-shadow:0 10px 24px #22c97a66}
+.fab:hover{transform:rotate(90deg)}
+nav{background:#fff;border-radius:30px;padding:10px 0;width:50px}
+nav button{display:block;width:100%;height:44px;border-left:3px solid transparent;font-size:19px;color:var(--mute)}
+nav button.on{border-color:var(--blue);color:var(--blue)}
+.ring{--p:0;width:92px;height:92px;border-radius:50%;background:conic-gradient(var(--red) calc(var(--p)*1%),#ddd 0);display:grid;place-items:center}
+.ring span{width:76px;height:76px;background:#fff;border-radius:50%;display:grid;place-content:center;text-align:center;font-size:11px;padding:6px}
+.back{text-decoration:none;color:#fff;background:var(--red);border-radius:20px;padding:9px 12px;font-size:12px;font-weight:600;text-align:center}
+main{padding:20px 28px;min-width:0}
+header,.bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.search{flex:1;min-width:180px;background:#e9eaec;border-radius:30px;padding:12px 20px}
+.user{display:flex;align-items:center;gap:8px;font-weight:600}
+.av{width:30px;height:30px;border-radius:50%;background:var(--blue);color:#fff;display:inline-grid;place-items:center;font-weight:600}
+.bar{margin:24px 0 8px}
+h1{font-size:20px;font-weight:500}
+h2{font-size:14px;font-weight:500;margin:22px 0 12px}
+.round{width:30px;height:30px;border-radius:50%;background:var(--blue);color:#fff}
+.green{background:#0fa35a}.sp{flex:1}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:20px}
+.card,.folder,.row{background:#fff;box-shadow:0 4px 14px #0000000a;animation:in .4s both;cursor:pointer;transition:transform .25s,box-shadow .25s,background .25s,color .25s}
+.card{padding:4px;text-align:left}
+.card:hover,.folder:hover{transform:translateY(-5px);box-shadow:0 14px 28px #0002}
+.thumb{height:82px;background:#eef0f3;display:grid;place-items:center;font-size:30px;overflow:hidden}
+.thumb img,.thumb video{width:100%;height:100%;object-fit:cover}
+.name{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .name{border-left:3px solid var(--c);padding:3px 8px;margin:9px 0 5px -4px}
+.folder{display:flex;gap:10px;align-items:center;padding:8px 8px 8px 14px;border-radius:3px;min-width:0}
+.folder .name{flex:1}
+.folder.c0{background:#0fa35a;color:#fff}.folder.c1{background:var(--pink);color:#fff}.folder.c2{background:var(--blue);color:#fff}
+.row{display:grid;grid-template-columns:2fr 1fr 1fr 130px;gap:10px;align-items:center;padding:7px 12px;margin-bottom:10px}
+.row:hover{background:var(--red);color:#fff;transform:scale(1.025);box-shadow:0 10px 24px #e2574c66}
+.head{color:var(--mute);border-bottom:1px solid #ddd;padding:0 12px 8px;margin-bottom:8px}
+.act{display:flex;justify-content:flex-end}
+.act button,.folder button{width:28px;height:28px;flex:none}
+.empty{padding:30px;text-align:center;border:2px dashed #ccd;border-radius:10px}
+.ov{position:fixed;inset:0;background:#1c2330aa;display:none;place-items:center;z-index:5;padding:20px}
+.ov.show{display:grid}
+.box{background:#fff;border-radius:16px;padding:24px;width:min(340px,100%);display:grid;gap:14px;animation:in .3s both}
+.box.wide{width:min(760px,100%);text-align:center}
+.box.wide img,.box.wide video{max-width:100%;max-height:65vh;margin:auto}
+.box input{background:var(--bg);padding:12px;border-radius:8px}
+.pri{background:var(--blue);color:#fff;padding:11px;border-radius:8px;font-weight:600}
+#jobs{position:fixed;right:20px;bottom:20px;width:min(300px,90vw);display:grid;gap:10px;z-index:8}
+.job{background:#fff;border-radius:10px;padding:12px;box-shadow:0 10px 30px #0003;animation:in .3s both}
+.job i{display:block;height:6px;border-radius:6px;background:var(--green);width:0;margin-top:8px;transition:width .15s}
+#splash{position:fixed;inset:0;background:var(--blue);color:#fff;display:grid;place-content:center;text-align:center;gap:12px;z-index:10;transition:transform .6s cubic-bezier(.7,0,.2,1)}
+#splash b{font-size:36px;font-weight:800}
+#splash.done{transform:translateY(-100%)}
+.drag main{outline:3px dashed var(--blue);outline-offset:-10px}
+.ripple{position:absolute;border-radius:50%;background:currentColor;opacity:.25;width:20px;height:20px;margin:-10px;animation:rip .5s forwards;pointer-events:none}
+@keyframes rip{to{transform:scale(8);opacity:0}}
+@keyframes in{from{opacity:0;transform:translateY(14px)}}
+@media(max-width:700px){body{padding:0}.app{grid-template-columns:76px 1fr}.logo{font-size:12px;height:90px;border-radius:0 0 24px 0}.ring{display:none}main{padding:14px}.row{grid-template-columns:1fr 100px}.row>.o{display:none}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+body{background:var(--bg);padding:0}
+.app{max-width:none;margin:0;min-height:100vh;min-height:100dvh;box-shadow:none;grid-template-columns:160px minmax(0,1fr)}
+aside{position:sticky;top:0;height:100vh;height:100dvh;overflow:auto}
+.logo{height:125px;flex:none}.logo svg{width:56px;height:56px;stroke:#fff;margin:auto}.fab,nav{flex:none}
+main{padding:20px 36px 40px}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round;vertical-align:middle}
+header .search{max-width:640px;margin-right:auto}
+nav a{display:block;text-align:center;padding:12px;color:var(--mute);border-top:1px solid #ddd}
+.ib{width:34px;height:34px;border-radius:50%;color:var(--mute)}.ib.on{color:var(--blue);background:#e4ecfd}
+.quick{display:flex;gap:24px;overflow-x:auto;padding:6px 0 12px}
+.quick .side{display:grid;gap:10px;width:170px;flex:none;align-content:start}.quick .card{width:140px;flex:none}
+.list .quick{display:none}
+.row{grid-template-columns:2fr 1.3fr 1.2fr 1fr 100px}
+.row.sel{background:var(--red);color:#fff;box-shadow:0 10px 24px #e2574c66;transform:scale(1.025)}
+@media(max-width:700px){.app{grid-template-columns:76px minmax(0,1fr)}.logo{height:90px}main{padding:14px}.row{grid-template-columns:1fr 100px}}
+#ctx{position:fixed;z-index:9;background:#fff;border-radius:10px;padding:6px;width:200px;box-shadow:0 14px 40px #0003;animation:in .18s both}
+#ctx button{display:block;width:100%;text-align:left;padding:9px 12px;border-radius:6px}
+#ctx button:hover,#ctx button:focus-visible{background:var(--blue);color:#fff}
+#ctx button.del:hover{background:var(--red)}
+.cut{opacity:.45}
+.folder,.card,.row{-webkit-touch-callout:none;user-select:none}
+#media{white-space:pre-line}
+</style>
+</head>
+<body>
+<div id="splash"><b>WEDRIVE.</b><span id="pct">0%</span></div>
+<div class="app">
+<aside>
+ <div class="logo"><svg viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 0 0 .5-8A6 6 0 0 0 6 9a4.5 4.5 0 0 0 1 9z"/></svg>WEDRIVE.</div>
+ <button class="fab" data-a="upload" title="Unggah file">+</button>
+ <nav><button data-v="drive" title="Drive Saya" class="on"><svg viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 0 0 .5-8A6 6 0 0 0 6 9a4.5 4.5 0 0 0 1 9z"/></svg></button><button data-v="shared" title="Dibagikan"><svg viewBox="0 0 24 24"><path d="M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 19c0-6 12-6 12 0zM16 6a3 3 0 0 1 0 5M18 15c2 1 3 2 3 4"/></svg></button><button data-v="recent" title="Terbaru"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2"/></svg></button><button data-v="star" title="Berbintang"><svg viewBox="0 0 24 24"><path d="M12 3l3 6 6 1-4.5 4 1 6-5.500-3-5.500 3 1-6L3 10l6-1z"/></svg></button><button data-v="trash" title="Sampah"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button><a href="http://laporanwe.mkverse.my.id/" title="Web utama"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7M6 10v10h12V10"/></svg></a></nav>
+ <div class="ring" id="ring"><span id="used"></span></div>
+ <a class="back" href="http://laporanwe.mkverse.my.id/">← Web utama</a>
+</aside>
+<main>
+ <header>
+  <input class="search" id="q" placeholder="Cari di WEDRIVE..." aria-label="Cari">
+  <button class="ib" data-a="help" title="Bantuan">?</button><button class="ib" data-a="info" title="Info penyimpanan">⚙</button><span class="user"><span class="av" id="av"></span><span id="who"></span></span>
+ </header>
+ <div class="bar">
+  <h1 id="title"></h1>
+  <button class="round" data-a="up" title="Kembali ke folder sebelumnya">‹</button>
+  <button class="round green" data-a="folder" title="Buat folder">+</button>
+  <span class="sp"></span>
+  <button class="ib" data-a="list" title="Tampilan daftar"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><button class="ib on" data-a="grid" title="Tampilan kisi"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zM4 12h16M12 4v16"/></svg></button>
+ </div>
+ <div id="content"></div>
+</main>
+</div>
+<input type="file" id="file" multiple hidden>
+<div class="ov" id="newf"><form class="box"><h1>Folder baru</h1><input name="n" placeholder="Nama folder" required maxlength="60"><button class="pri">Buat folder</button><button type="button" data-a="close">Batal</button></form></div>
+<div class="ov" id="view"><div class="box wide"><div id="media"></div><button data-a="close">Tutup</button></div></div>
+<div id="jobs"></div>
+
+<script>
+const $=s=>document.querySelector(s), QUOTA=15*1024**3;
+let db, items=[], user='', view='drive', dir='', urls={};
+
+// Penyimpanan lokal (IndexedDB). Ganti save/remove/load dengan API server bila sudah ada backend.
+const open=()=>new Promise(res=>{try{const r=indexedDB.open('wedrive',1);r.onupgradeneeded=()=>r.result.createObjectStore('items',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>res(null)}catch{res(null)}});
+const tx=fn=>new Promise((res,rej)=>{if(!db)return res([]);const t=db.transaction('items','readwrite'),r=fn(t.objectStore('items'));t.oncomplete=()=>res(r.result);t.onerror=t.onabort=()=>rej(t.error)});
+const save=i=>tx(s=>s.put(i)), remove=id=>tx(s=>s.delete(id));
+const load=async()=>{if(db)items=(await tx(s=>s.getAll())).filter(i=>i.user===user)};
+
+const esc=s=>s.replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const size=b=>{const u=['B','KB','MB','GB'];let n=0;while(b>=1024&&n<3){b/=1024;n++}return +b.toFixed(1)+' '+u[n]};
+const date=t=>t?new Date(t).toLocaleDateString('id-ID',{day:'numeric',month:'short',year:'numeric'}):'-';
+const url=i=>urls[i.id]||(urls[i.id]=URL.createObjectURL(i.blob));
+const kind=i=>(i.mime||'').split('/')[0];
+const color=i=>kind(i)==='image'?'#0fa35a':kind(i)==='video'?'#ec4c89':i.mime==='application/pdf'?'#e2574c':'#2b6fe8';
+const icon=i=>i.folder?'📁':kind(i)==='image'?'🖼':kind(i)==='video'?'🎬':kind(i)==='audio'?'🎵':'📄';
+const get=id=>items.find(i=>i.id===id);
+const trashed=i=>!!i&&(i.trash||trashed(get(i.parent)));
+
+const acts=i=>`<span class="act">${view==='trash'
+ ?`<button data-a="restore" title="Pulihkan">↺</button><button data-a="delete" title="Hapus permanen">✕</button>`
+ :`<button data-a="star" title="Bintang">${i.star?'★':'☆'}</button>${i.folder?'':'<button data-a="down" title="Unduh">⬇</button>'}<button data-a="trash" title="Buang">🗑</button>`}</span>`;
+
+function render(){
+ const q=$('#q').value.toLowerCase();
+ let list=items.filter(i=>view==='trash'?i.trash:!trashed(i));
+ if(q)list=list.filter(i=>i.name.toLowerCase().includes(q));
+ else if(view==='drive')list=list.filter(i=>i.parent===dir);
+ if(view==='star')list=list.filter(i=>i.star);
+ if(view==='recent')list=list.filter(i=>!i.folder).sort((a,b)=>b.mod-a.mod);
+ if(view==='shared')list=[];
+ const folders=list.filter(i=>i.folder), files=list.filter(i=>!i.folder);
+ const quick=[...files].sort((a,b)=>(b.opened||b.mod)-(a.opened||a.mod)).slice(0,6);
+ $('#title').textContent=view==='drive'?(get(dir)?.name||'Drive Saya'):{shared:'Dibagikan',recent:'Terbaru',star:'Berbintang',trash:'Sampah'}[view];
+ const d=n=>`style="animation-delay:${Math.min(n,10)*50}ms"`;
+ let h='';
+ if(quick.length&&view==='drive')h+='<h2>Akses cepat</h2><div class="quick"><div class="side">'+folders.slice(0,3).map(i=>`<div class="folder" data-id="${i.id}">📁<span class="name">${esc(i.name)}</span></div>`).join('')+'</div>'+quick.map((i,n)=>`<div class="card" data-id="${i.id}" ${d(n)}><div class="thumb">${kind(i)==='image'?`<img src="${url(i)}" alt="">`:kind(i)==='video'?`<video src="${url(i)}" muted></video>`:icon(i)}</div><span class="name" style="--c:${color(i)}">${esc(i.name)}</span></div>`).join('')+'</div>';
+ if(folders.length)h+='<h2>Folder</h2><div class="grid">'+folders.map((i,n)=>`<div class="folder c${n}" data-id="${i.id}" ${d(n)}>📁<span class="name">${esc(i.name)}</span>${acts(i)}</div>`).join('')+'</div>';
+ if(files.length)h+='<h2>File</h2><div class="head row" style="background:none;box-shadow:none;transform:none;color:var(--mute);animation:none"><span>Nama</span><span class="o">Pemilik</span><span class="o">Terakhir diubah</span><span class="o">Terakhir dibuka</span><span></span></div>'+files.map((i,n)=>`<div class="row${n===1?' sel':''}" data-id="${i.id}" ${d(n)}><span class="name">${icon(i)} ${esc(i.name)}</span><span class="o">saya</span><span class="o">${date(i.mod)}</span><span class="o">${date(i.opened)}</span>${acts(i)}</div>`).join('');
+ $('#content').innerHTML=h||`<h2></h2><div class="empty">${view==='drive'&&!q?'Folder ini kosong. Seret file ke sini atau klik “Unggah file”.':'Tidak ada item.'}</div>`;
+ const used=items.reduce((a,i)=>a+(i.size||0),0);
+ $('#used').textContent=size(used)+' dari 15 GB';
+ $('#ring').style.setProperty('--p',used/QUOTA*100);
+}
+
+function job(label){
+ const el=document.createElement('div');el.className='job';
+ el.innerHTML='<span class="name"></span><i></i>';$('#jobs').append(el);
+ const set=(p,t)=>{el.firstChild.textContent=t||`${label} ${p}%`;el.lastChild.style.width=p+'%'};
+ set(0);
+ return{set,end(t){set(100,t);setTimeout(()=>el.remove(),2500)},fail(t){set(0,t);setTimeout(()=>el.remove(),5000)}};
+}
+// Membaca blob per potongan agar persen mengikuti data yang benar-benar diproses
+async function read(blob,j){
+ const parts=[],step=Math.max(262144,Math.ceil(blob.size/50));
+ for(let o=0;o<blob.size;o+=step){
+  parts.push(await blob.slice(o,o+step).arrayBuffer());
+  j.set(Math.min(99,Math.round((o+step)/blob.size*100)));
+  await new Promise(r=>setTimeout(r,30));
+ }
+ return new Blob(parts,{type:blob.type});
+}
+async function upload(files){
+ const owner=user,parent=view==='drive'?dir:'';
+ for(const f of files){
+  const j=job('Mengunggah '+f.name);
+  try{
+   if(items.reduce((a,i)=>a+(i.size||0),0)+f.size>QUOTA){j.fail('Penyimpanan penuh: '+f.name);continue}
+   const i={id:Date.now()+'-'+Math.random().toString(36).slice(2),user:owner,parent,name:f.name,size:f.size,mime:f.type,mod:Date.now(),blob:await read(f,j)};
+   await save(i);if(user===owner){items.push(i);render()}
+   j.end('Terunggah: '+f.name);
+  }catch{j.fail('Gagal mengunggah '+f.name+'. Ruang browser mungkin penuh.')}
+ }
+}
+async function download(i){
+ const j=job('Mengunduh '+i.name);
+ try{
+  const b=await read(i.blob,j),a=document.createElement('a');
+  a.href=URL.createObjectURL(b);a.download=i.name;a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+  j.end('Siap disimpan: '+i.name);
+ }catch{j.fail('Gagal mengunduh '+i.name)}
+}
+async function destroy(i){
+ for(const c of items.filter(x=>x.parent===i.id))await destroy(c);
+ await remove(i.id);items=items.filter(x=>x!==i);
+}
+function openItem(i){
+ if(view==='trash')return;
+ if(i.folder){dir=i.id;view='drive';$('#q').value='';nav();return render()}
+ i.opened=Date.now();save(i);
+ const k=kind(i),m=$('#media');
+ m.innerHTML=k==='image'?`<img src="${url(i)}" alt="">`:k==='video'?`<video src="${url(i)}" controls autoplay></video>`:k==='audio'?`<audio src="${url(i)}" controls></audio>`:`<p>${esc(i.name)} (${size(i.size)})<br>Unduh untuk membuka file ini.</p>`;
+ $('#view').classList.add('show');
+}
+const nav=()=>document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===view));
+const close=()=>{document.querySelectorAll('#newf,#view').forEach(o=>o.classList.remove('show'));$('#media').innerHTML=''};
+
+// Nama pengguna: isi window.WEDRIVE_USER dari sistem login web utama Anda
+async function start(){
+ user=window.WEDRIVE_USER||'Rizal';await load();
+ let seeded;try{seeded=localStorage.getItem('wd-seed-'+user)}catch{}
+ if(!seeded&&!items.length){
+  const add=async o=>{const i={id:'s'+items.length+Date.now(),user,parent:'',size:0,mod:Date.now(),...o};items.push(i);await save(i)};
+  for(const name of ['Images','Dribbble','Website','Behance','Work'])await add({name,folder:true});
+  const pic=(a,b)=>new Blob([`<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="${a}"/><circle cx="230" cy="60" r="28" fill="#fff"/><path d="M0 200L110 80l70 70 50-40 90 90z" fill="${b}"/></svg>`],{type:'image/svg+xml'});
+  for(const [name,blob] of [['pantai.svg',pic('#8fd3f4','#0fa35a')],['catatan.txt',new Blob(['Selamat datang di WEDRIVE.'],{type:'text/plain'})],['senja.svg',pic('#f6a56f','#7a3b69')],['gunung.svg',pic('#b9c8f5','#2b6fe8')]])await add({name,blob,mime:blob.type,size:blob.size});
+  try{localStorage.setItem('wd-seed-'+user,1)}catch{}
+ }
+ $('#who').textContent=user;$('#av').textContent=user[0].toUpperCase();render();
+}
+
+document.addEventListener('click',async e=>{
+ const b=e.target.closest('button');
+ if(b){const r=document.createElement('span'),x=b.getBoundingClientRect();r.className='ripple';r.style.left=e.clientX-x.left+'px';r.style.top=e.clientY-x.top+'px';b.append(r);setTimeout(()=>r.remove(),500)}
+ const a=b?.dataset.a, i=get(e.target.closest('[data-id]')?.dataset.id);
+ if(b?.dataset.v){view=b.dataset.v;dir='';nav();render()}
+ else if(a==='upload')$('#file').click();
+ else if(a==='folder'){view='drive';nav();render();ask('Folder baru','Buat folder','','')}
+ else if(a==='close')close();
+ else if(a==='up'){dir=get(dir)?.parent||'';render()}
+ else if(a==='list'||a==='grid'){document.body.classList.toggle('list',a==='list');document.querySelectorAll('[data-a=list],[data-a=grid]').forEach(x=>x.classList.toggle('on',x===b))}
+ else if(a==='help'||a==='info'){$('#media').textContent=a==='help'?'Tombol + hijau di kiri untuk unggah, + di samping judul untuk folder baru. File juga bisa diseret ke halaman.':'Terpakai '+$('#used').textContent;$('#view').classList.add('show')}
+ else if(a==='down')download(i);
+ else if(a==='star'||a==='trash'||a==='restore'){if(a==='star')i.star=!i.star;else i.trash=a==='trash';await save(i);render()}
+ else if(a==='delete'){
+  if(b.dataset.sure){await destroy(i);render()}
+  else{b.dataset.sure=1;b.textContent='❗';b.title='Klik lagi untuk hapus permanen'}
+ }
+ else if(i&&!b)openItem(i);
+});
+$('#q').oninput=render;
+$('#file').onchange=e=>{upload([...e.target.files]);e.target.value=''};
+document.ondragover=e=>{e.preventDefault();document.body.classList.add('drag')};
+document.ondragleave=e=>{if(!e.relatedTarget)document.body.classList.remove('drag')};
+document.ondrop=e=>{e.preventDefault();document.body.classList.remove('drag');if(user)upload([...e.dataTransfer.files])};
+
+(async()=>{
+ let p=0;const t=setInterval(()=>{p=Math.min(p+4,90);$('#pct').textContent=p+'%'},30);
+ db=await open();
+ await start();
+ setTimeout(()=>{clearInterval(t);$('#pct').textContent='100%';setTimeout(()=>$('#splash').classList.add('done'),250)},800);
+})();
+
+// ===== Menu klik kanan =====
+let clip=null, renameId='', target=null, timer, held=false;
+const menu=document.createElement('div');menu.id='ctx';menu.hidden=true;document.body.append(menu);
+const uid=()=>Date.now()+'-'+Math.random().toString(36).slice(2);
+const kids=i=>items.filter(x=>x.parent===i.id);
+const total=i=>i.folder?kids(i).reduce((a,x)=>a+total(x),0):i.size;
+const inside=(id,root)=>!!id&&(id===root||inside(get(id)?.parent,root));
+const note=t=>job('').fail(t);
+
+function showMenu(x,y,i){
+ target=i;
+ let m;
+ if(view==='trash')m=i?[['restore','Pulihkan'],['info','Info'],['wipe','Hapus permanen']]:[];
+ else if(i){
+  m=[['open','Buka'],['rename','Ganti nama'],['cut','Cut (potong)'],['copy','Copy (salin)']];
+  if(i.folder&&clip)m.push(['paste','Tempel ke folder ini']);
+  if(!i.folder)m.push(['down','Unduh']);
+  m.push(['star',i.star?'Hapus bintang':'Beri bintang'],['info','Info'],['trash','Hapus']);
+ }else{
+  m=[['folder','Folder baru'],['upload','Unggah file']];
+  if(clip&&view==='drive')m.push(['paste','Tempel']);
+ }
+ if(!m.length)return hide();
+ menu.innerHTML=m.map(([k,t])=>`<button data-m="${k}"${k==='trash'||k==='wipe'?' class="del"':''}>${t}</button>`).join('');
+ menu.hidden=false;
+ menu.style.left=Math.max(8,Math.min(x,innerWidth-menu.offsetWidth-8))+'px';
+ menu.style.top=Math.max(8,Math.min(y,innerHeight-menu.offsetHeight-8))+'px';
+}
+const hide=()=>menu.hidden=true;
+
+function ask(title,btn,value,id){
+ renameId=id;const f=$('#newf form');
+ f.querySelector('h1').textContent=title;f.querySelector('.pri').textContent=btn;f.n.value=value;
+ $('#newf').classList.add('show');f.n.select();
+}
+$('#newf form').onsubmit=async e=>{
+ e.preventDefault();const name=e.target.n.value.trim();if(!name)return;
+ let i=get(renameId);
+ if(i)i.name=name;
+ else{i={id:uid(),user,parent:dir,name,folder:true,size:0,mod:Date.now()};items.push(i)}
+ i.mod=Date.now();await save(i);close();render();
+};
+
+async function clone(i,parent,name){
+ const c={...i,id:uid(),parent,name,mod:Date.now()}, children=kids(i);
+ await save(c);items.push(c);
+ for(const k of children)await clone(k,c.id,k.name);
+}
+async function paste(parent){
+ const src=get(clip?.id);
+ if(!src||trashed(src)){clip=null;return note('Item sumber sudah tidak ada.')}
+ if(src.folder&&inside(parent,src.id))return note('Folder tidak bisa ditempel ke dalam dirinya sendiri.');
+ try{
+  if(clip.cut){src.parent=parent;await save(src);clip=null}
+  else{
+   if(items.reduce((a,x)=>a+(x.size||0),0)+total(src)>QUOTA)return note('Penyimpanan penuh.');
+   let name=src.name;
+   while(items.some(x=>x.parent===parent&&!x.trash&&x.name===name))name=src.folder?name+' (salinan)':name.replace(/(\.[^.]*)?$/,' (salinan)$1');
+   await clone(src,parent,name);
+  }
+ }catch{note('Gagal menempel. Ruang browser mungkin penuh.')}
+ render();
+}
+
+menu.onclick=async e=>{
+ const k=e.target.closest('[data-m]')?.dataset.m, i=target;if(!k)return;
+ e.stopPropagation();
+ if(k==='wipe'&&!e.target.dataset.sure){e.target.dataset.sure=1;e.target.textContent='Klik lagi untuk hapus';return}
+ hide();
+ if(k==='open')openItem(i);
+ else if(k==='rename')ask('Ganti nama','Simpan',i.name,i.id);
+ else if(k==='folder'){view='drive';nav();render();ask('Folder baru','Buat folder','','')}
+ else if(k==='upload')$('#file').click();
+ else if(k==='cut'||k==='copy'){clip={id:i.id,cut:k==='cut'};document.querySelectorAll('.cut').forEach(x=>x.classList.remove('cut'));if(clip.cut)document.querySelectorAll(`[data-id="${i.id}"]`).forEach(x=>x.classList.add('cut'))}
+ else if(k==='paste')paste(i?i.id:dir);
+ else if(k==='down')download(i);
+ else if(k==='info'){
+  $('#media').textContent=`${i.name}\nJenis: ${i.folder?'Folder':i.mime||'File'}\nUkuran: ${size(total(i))}\nLokasi: ${get(i.parent)?.name||'Drive Saya'}\nPemilik: ${i.user}\nDiubah: ${date(i.mod)}\nDibuka: ${date(i.opened)}`;
+  $('#view').classList.add('show');
+ }
+ else if(k==='wipe'){await destroy(i);render()}
+ else{if(k==='star')i.star=!i.star;else i.trash=k==='trash';await save(i);render()}
+};
+
+const itemAt=el=>get(el.closest('[data-id]')?.dataset.id);
+document.addEventListener('contextmenu',e=>{
+ if(e.target.closest('input,.ov,#ctx'))return;
+ e.preventDefault();showMenu(e.clientX,e.clientY,itemAt(e.target));
+});
+// Tekan lama untuk layar sentuh
+document.addEventListener('touchstart',e=>{
+ held=false;const i=itemAt(e.target);if(!i)return;
+ const {clientX:x,clientY:y}=e.touches[0];
+ timer=setTimeout(()=>{held=true;showMenu(x,y,i)},550);
+},{passive:true});
+['touchend','touchmove','touchcancel'].forEach(n=>document.addEventListener(n,()=>clearTimeout(timer),{passive:true}));
+document.addEventListener('click',e=>{
+ if(held){held=false;e.stopPropagation();e.preventDefault();return}
+ if(!menu.contains(e.target))hide();
+},true);
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){hide();close()}});
+addEventListener('scroll',hide,true);
+</script>
+</body>
+</html>

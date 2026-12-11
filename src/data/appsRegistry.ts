@@ -7,7 +7,7 @@ export interface RegisteredApp {
   status: 'available' | 'maintenance';
   statusLabel: string;
   sourceUrl: string;
-  iconType: 'camera' | 'music';
+  iconType: 'camera' | 'music' | 'drive';
 }
 
 export const REGISTERED_APPS: RegisteredApp[] = [
@@ -34,6 +34,18 @@ export const REGISTERED_APPS: RegisteredApp[] = [
     statusLabel: 'Tersedia',
     sourceUrl: '/Aplikasi/Musikwe',
     iconType: 'music',
+  },
+  {
+    id: 'wedrive',
+    slug: 'Wedrive',
+    name: 'WEDRIVE',
+    category: 'Penyimpanan Cloud',
+    description:
+      'Penyimpanan cloud pribadi dan tim untuk menyimpan, mengelola folder, pratinjau media, serta berbagi berkas dengan kuota 5 TB per akun.',
+    status: 'available',
+    statusLabel: 'Tersedia',
+    sourceUrl: '/Aplikasi/Wedrive',
+    iconType: 'drive',
   },
 ];
 
