@@ -1,5 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { FolderOpen } from 'lucide-react';
+import React, { useEffect, useRef } from 'react';
 import {
   fotoweApi,
   fetchPhotoBlobCorsSafe,
@@ -11,7 +10,6 @@ import {
   resolveProjectAccess,
   FotoweArtboardPayload,
   FotoweColorMode,
-  FotoweGalleryFile,
   FotowePermissionEntry,
   FotoweProjectDetail,
   FotoweProjectSummary,
@@ -19,7 +17,6 @@ import {
   FotoweSlotPayload,
   UploadedFotowePhoto,
 } from '../utils/fotoweApi';
-import { FotoweGalleryModal } from '../components/FotoweGalleryModal';
 import { getStoredUser, teamService } from '../utils/api';
 import '../styles/fotowe.css';
 
@@ -42,37 +39,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
   const userEmailRef = useRef(userEmail);
   userEmailRef.current = userEmail;
 
-  const [galleryOpen, setGalleryOpen] = useState(false);
-  const [galleryMode, setGalleryMode] = useState<'home' | 'editor'>('home');
-  const [galleryCanEdit, setGalleryCanEdit] = useState(false);
-  const [galleryColorMode, setGalleryColorMode] = useState<FotoweColorMode>('rgb');
-  const isGalleryOpenRef = useRef(false);
-  isGalleryOpenRef.current = galleryOpen;
-
-  const insertGalleryFilesRef = useRef<(files: FotoweGalleryFile[]) => Promise<void>>(
-    async () => {}
-  );
-  const toastRef = useRef<(message: string, kind?: 'ok' | 'err') => void>(() => {});
-
   const stored = getStoredUser();
-  const uidNumProp = userId ? Number(userId) : 0;
-  const galleryUser = getCurrentFotoweUser({
-    id: uidNumProp > 0 ? uidNumProp : undefined,
-    email: userEmail || undefined,
-  });
-
-  const handleCloseGallery = useCallback(() => {
-    setGalleryOpen(false);
-  }, []);
-
-  const handleSelectFilesFromGallery = useCallback(async (files: FotoweGalleryFile[]) => {
-    await insertGalleryFilesRef.current(files);
-  }, []);
-
-  const handleGalleryNotify = useCallback((message: string, kind?: 'ok' | 'err') => {
-    toastRef.current(message, kind);
-  }, []);
-
   const initialIdentityRef = useRef<string | number>(
     userId || userEmail || stored?.id || stored?.email || 'anon'
   );
@@ -458,7 +425,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         }, 220);
       }, 2800);
     }
-    toastRef.current = (msg, kind) => toast(msg, kind === 'err' ? 'err' : undefined);
     function say(t: string) {
       const m = $('msg');
       if (m) m.textContent = t;
@@ -790,8 +756,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         b.disabled = !has || !editable;
       });
       ($('up') as HTMLButtonElement).disabled = !L.n || !editable;
-      const pickGalleryEl = $('pickGallery') as HTMLButtonElement | null;
-      if (pickGalleryEl) pickGalleryEl.disabled = !L.n || !editable;
       ($('delsel') as HTMLButtonElement).disabled = !editable || !sel.some((i) => !!sl(i).img);
       ($('sv') as HTMLButtonElement).disabled = !editable || Boolean(activeSavePromise);
       const shrBtn = $('shr') as HTMLButtonElement | null;
@@ -3437,154 +3401,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     const pjSaveAllBtn = $('pjSaveAll');
     if (pjSaveAllBtn) pjSaveAllBtn.onclick = () => saveAllPendingProjects();
 
-    function openGalleryModal(mode: 'home' | 'editor') {
-      if (disposed) return;
-      setGalleryMode(mode);
-      setGalleryCanEdit(mode === 'editor' ? canModify() : false);
-      setGalleryColorMode(proj?.colorMode === 'grayscale' ? 'grayscale' : 'rgb');
-      setGalleryOpen(true);
-    }
-
-    const pjGalleryBtn = $('pjGallery');
-    if (pjGalleryBtn) pjGalleryBtn.onclick = () => openGalleryModal('home');
-
-    const pickGalleryBtn = $('pickGallery');
-    if (pickGalleryBtn) {
-      pickGalleryBtn.onclick = () => {
-        if (!canModify()) {
-          say('Anda hanya memiliki izin melihat project ini.');
-          return;
-        }
-        openGalleryModal('editor');
-      };
-    }
-
-    async function loadGalleryFileMedia(
-      file: FotoweGalleryFile
-    ): Promise<{ img: HTMLImageElement; name: string; blob: Blob | null } | null> {
-      const targetUrl = file.file_url;
-      const corsTarget = file.cors_url || file.file_url;
-      const fileTitle = file.title || 'pas-foto.jpg';
-
-      const blob = await fetchPhotoBlobCorsSafe({
-        corsUrl: corsTarget,
-        photoUrl: targetUrl,
-      });
-      if (blob) {
-        rememberPhotoBlob(targetUrl, blob);
-        if (corsTarget) rememberPhotoBlob(corsTarget, blob);
-        const loaded = await load(blob, fileTitle);
-        if (loaded) return loaded;
-      }
-
-      const candidates = Array.from(
-        new Set([corsTarget, targetUrl].filter((u): u is string => Boolean(u && u.trim())))
-      );
-      for (const candidateUrl of candidates) {
-        const corsImg = await loadImageFromRemoteUrl(candidateUrl, 'anonymous');
-        if (corsImg) {
-          return { img: corsImg, name: fileTitle, blob: null };
-        }
-      }
-      for (const candidateUrl of candidates) {
-        const plainImg = await loadImageFromRemoteUrl(candidateUrl, null);
-        if (plainImg) {
-          return { img: plainImg, name: fileTitle, blob: null };
-        }
-      }
-      return null;
-    }
-
-    insertGalleryFilesRef.current = async (selectedFiles: FotoweGalleryFile[]) => {
-      if (disposed || !proj || !ab) return;
-      if (!canModify()) {
-        toast('Anda hanya memiliki izin melihat project ini.', 'err');
-        return;
-      }
-      const validFiles = (Array.isArray(selectedFiles) ? selectedFiles : []).filter(
-        (f) => f && f.file_url
-      );
-      if (!validFiles.length) return;
-
-      const L = cur();
-      if (!L.n) {
-        toast('Ukuran foto tidak muat di kertas ini.', 'err');
-        return;
-      }
-
-      const loadedEntries = (
-        await Promise.all(
-          validFiles.map(async (file) => {
-            const media = await loadGalleryFileMedia(file);
-            return media ? { file, media } : null;
-          })
-        )
-      ).filter((item): item is { file: FotoweGalleryFile; media: { img: HTMLImageElement; name: string; blob: Blob | null } } =>
-        Boolean(item)
-      );
-
-      if (disposed) return;
-      if (!loadedEntries.length) {
-        toast('Gagal memuat foto dari galeri. Periksa koneksi atau coba lagi.', 'err');
-        return;
-      }
-
-      const applyGallerySlot = (
-        slotIdx: number,
-        entry: { file: FotoweGalleryFile; media: { img: HTMLImageElement; name: string; blob: Blob | null } }
-      ) => {
-        const { file, media } = entry;
-        slots[slotIdx] = {
-          img: media.img,
-          name: file.title || media.name || 'pas-foto.jpg',
-          blob: media.blob,
-          z: 1,
-          ox: 0,
-          oy: 0,
-          status: 'filled',
-          photoId: null,
-          photoUrl: file.file_url,
-          imageUrl: file.file_url,
-          src: file.file_url,
-          corsUrl: file.cors_url || file.file_url,
-          thumbUrl: file.thumb_url || file.file_url,
-          fileSize: file.file_size || (media.blob ? media.blob.size : 0),
-        };
-      };
-
-      if (loadedEntries.length === 1) {
-        applyGallerySlot(st.a, loadedEntries[0]);
-        say(`Foto galeri dimasukkan ke Slot ${st.a + 1}.`);
-      } else {
-        let emp: number[] = [];
-        for (let i = 0; i < L.n; i++) {
-          if (!sl(i).img) emp.push(i);
-        }
-        if (!emp.length) {
-          say('Semua slot terisi. Pilih 1 foto untuk mengganti slot aktif.');
-          return;
-        }
-        if (emp.indexOf(st.a) > 0) {
-          emp = [st.a].concat(emp.filter((i) => i !== st.a));
-        }
-        const n = Math.min(loadedEntries.length, emp.length);
-        for (let j = 0; j < n; j++) {
-          applyGallerySlot(emp[j], loadedEntries[j]);
-        }
-        st.a = emp[0];
-        say(
-          loadedEntries.length > n
-            ? `${n} foto galeri masuk. ${loadedEntries.length - n} foto tidak dimuat karena slot penuh.`
-            : `${n} foto galeri dimasukkan ke slot.`
-        );
-      }
-
-      syncAb();
-      ui();
-      renderStrip();
-      setGalleryOpen(false);
-    };
-
     /* ---- Internal FOTOWE Sub-Routing (Home <-> Editor) ---- */
     function route() {
       if (disposed) return;
@@ -3628,12 +3444,12 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     }
 
     const onVisibilityChange = () => {
-      if (!document.hidden && !$('home').hidden && !root.querySelector('.mo') && !isGalleryOpenRef.current) {
+      if (!document.hidden && !$('home').hidden && !root.querySelector('.mo')) {
         refreshList({ silent: true });
       }
     };
     const onWindowFocus = () => {
-      if (!disposed && !$('home').hidden && !root.querySelector('.mo') && !isGalleryOpenRef.current) {
+      if (!disposed && !$('home').hidden && !root.querySelector('.mo')) {
         refreshList({ silent: true });
       }
     };
@@ -3641,7 +3457,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     window.addEventListener('focus', onWindowFocus);
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (disposed || isGalleryOpenRef.current || $('editor').hidden || root.querySelector('.mo')) return;
+      if (disposed || $('editor').hidden || root.querySelector('.mo')) return;
       const t = e.target as HTMLElement | null;
       const tg = t && t.tagName;
       if (tg === 'INPUT' || tg === 'TEXTAREA' || tg === 'SELECT' || (t && t.isContentEditable)) {
@@ -3717,7 +3533,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
     // Periodic cross-device workspace refresh every 15s while on Home view
     pollIntervalId = window.setInterval(() => {
-      if (!disposed && !document.hidden && !$('home').hidden && !root.querySelector('.mo') && !isGalleryOpenRef.current) {
+      if (!disposed && !document.hidden && !$('home').hidden && !root.querySelector('.mo')) {
         refreshList({ silent: true });
       }
     }, 15000);
@@ -3752,9 +3568,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
   }, []);
 
   return (
-    <>
-      <div ref={rootRef} className="fotowe-fullscreen-shell">
-        <div className="app">
+    <div ref={rootRef} className="fotowe-fullscreen-shell">
+      <div className="app">
         <header>
           <a
             className="back-laporanwe"
@@ -3812,23 +3627,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               <div className="lbl" style={{ margin: 0 }}>
                 Workspace Project Tersimpan
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="b"
-                  id="pjGallery"
-                  style={{
-                    height: 30,
-                    fontSize: 11,
-                    padding: '0 12px',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                  }}
-                >
-                  <FolderOpen size={14} aria-hidden="true" />
-                  <span>Galeri Pas Foto</span>
-                </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <button
                   type="button"
                   className="b"
@@ -3876,22 +3675,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               <div className="row" style={{ marginTop: 20 }}>
                 <button type="button" className="pill" id="up">
                   Upload Foto
-                </button>
-              </div>
-              <div className="row" style={{ marginTop: 8 }}>
-                <button
-                  type="button"
-                  className="b"
-                  id="pickGallery"
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 6,
-                  }}
-                >
-                  <FolderOpen size={14} aria-hidden="true" />
-                  <span>Pilih dari Galeri</span>
                 </button>
                 <button type="button" className="b" id="del">
                   Hapus Foto
@@ -4023,19 +3806,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       </div>
 
       <div id="toasts" role="status" aria-live="polite" />
-      </div>
-
-      <FotoweGalleryModal
-        isOpen={galleryOpen}
-        mode={galleryMode}
-        canInsertToEditor={galleryCanEdit}
-        activeColorMode={galleryColorMode}
-        currentUser={galleryUser}
-        onClose={handleCloseGallery}
-        onSelectFilesForEditor={handleSelectFilesFromGallery}
-        onNotify={handleGalleryNotify}
-      />
-    </>
+    </div>
   );
 };
 
