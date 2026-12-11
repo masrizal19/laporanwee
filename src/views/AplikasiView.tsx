@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Camera, CheckCircle2, ArrowRight, Grid2X2, Loader2, Disc3, Cloud } from 'lucide-react';
 import { REGISTERED_APPS, RegisteredApp } from '../data/appsRegistry';
-import { syncWedriveSession, WEDRIVE_PUBLIC_URL } from '../utils/wedriveApi';
+import { buildWedrivePublicLaunchUrl, syncWedriveSession } from '../utils/wedriveApi';
 
 export interface AplikasiViewProps {
   onOpenApp: (app: RegisteredApp) => void;
@@ -204,7 +204,7 @@ export const AplikasiView: React.FC<AplikasiViewProps> = ({
                 {/* Action Footer */}
                 <div className="mt-6 pt-4 border-t border-[var(--line)] flex items-center justify-between gap-3">
                   <a
-                    href={app.id === 'wedrive' ? WEDRIVE_PUBLIC_URL : app.sourceUrl}
+                    href={app.id === 'wedrive' ? buildWedrivePublicLaunchUrl() : app.sourceUrl}
                     aria-disabled={isLaunching}
                     onClick={(e) => {
                       e.preventDefault();

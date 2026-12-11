@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  buildWedriveLaunchQuery,
   formatWedriveDate,
   formatWedriveSize,
   syncWedriveSession,
@@ -127,7 +128,7 @@ export const WedriveFullscreenView: React.FC<WedriveFullscreenViewProps> = ({
   const longPressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef<boolean>(false);
 
-  // Sync auth session to localStorage, window, and postMessage whenever active account props change
+  // Sync auth session to localStorage, URL query, window, and postMessage whenever active account props change
   useEffect(() => {
     const synced = syncWedriveSession({
       token: authToken,
@@ -136,6 +137,17 @@ export const WedriveFullscreenView: React.FC<WedriveFullscreenViewProps> = ({
       email: userEmail,
     });
     setSession(synced);
+    try {
+      const qs = buildWedriveLaunchQuery(synced);
+      if (qs && window.location.pathname.toLowerCase().includes('/aplikasi/wedrive')) {
+        const currentParams = new URLSearchParams(window.location.search);
+        if (!currentParams.get('email') || !currentParams.get('token')) {
+          window.history.replaceState({}, '', `${window.location.pathname}${qs}`);
+        }
+      }
+    } catch {
+      // ignore history errors
+    }
   }, [authToken, userId, userName, userEmail]);
 
   // Listen for postMessage requests from external windows/scripts requesting WEDRIVE auth
@@ -443,26 +455,33 @@ export const WedriveFullscreenView: React.FC<WedriveFullscreenViewProps> = ({
 
   const handleDestroy = useCallback(
     async (item: WedriveItem) => {
-      const collectIds = (rootId: string): Set<string> => {
-        const ids = new Set<string>([rootId]);
-        let added = true;
-        while (added) {
-          added = false;
-          items.forEach((x) => {
-            if (x.parent && ids.has(x.parent) && !ids.has(x.id)) {
-              ids.add(x.id);
-              added = true;
-            }
-          });
-        }
-        return ids;
-      };
-      const removedIds = collectIds(item.id);
-      setItems((prev) => prev.filter((x) => !removedIds.has(x.id)));
-      await wedriveApi.destroyItem(session, item, items);
-      setConfirmDeleteBtnId('');
+      const j = createJob(`Menghapus permanen ${item.name}`);
+      try {
+        await wedriveApi.destroyItem(session, item, items);
+        const collectIds = (rootId: string): Set<string> => {
+          const ids = new Set<string>([rootId]);
+          let added = true;
+          while (added) {
+            added = false;
+            items.forEach((x) => {
+              if (x.parent && ids.has(x.parent) && !ids.has(x.id)) {
+                ids.add(x.id);
+                added = true;
+              }
+            });
+          }
+          return ids;
+        };
+        const removedIds = collectIds(item.id);
+        setItems((prev) => prev.filter((x) => !removedIds.has(x.id)));
+        setConfirmDeleteBtnId('');
+        j.end(`Terhapus permanen: ${item.name}`);
+      } catch (err: any) {
+        setConfirmDeleteBtnId('');
+        j.fail(err?.message || `Gagal menghapus permanen ${item.name}`);
+      }
     },
-    [items, session]
+    [items, session, createJob]
   );
 
   const openAskFolderModal = useCallback(
@@ -1080,7 +1099,19 @@ export const WedriveFullscreenView: React.FC<WedriveFullscreenViewProps> = ({
                     <span className="wd-name">
                       {getIconGlyph(file)} {file.name}
                     </span>
-                    <span className="wd-col-extra">{file.user || 'saya'}</span>
+                    <span
+                      className="wd-col-extra wd-owner"
+                      title={
+                        file.user_email
+                          ? `${file.user || 'Saya'} (${file.user_email})`
+                          : file.user || 'Saya'
+                      }
+                    >
+                      <span className="wd-owner-name">{file.user || 'Saya'}</span>
+                      {file.user_email && (
+                        <span className="wd-owner-email">{file.user_email}</span>
+                      )}
+                    </span>
                     <span className="wd-col-extra">{formatWedriveDate(file.mod)}</span>
                     <span className="wd-col-extra">{formatWedriveDate(file.opened)}</span>
                     {renderItemActions(file)}
@@ -1257,7 +1288,9 @@ export const WedriveFullscreenView: React.FC<WedriveFullscreenViewProps> = ({
                         target.folder ? 'Folder' : target.mime || 'File'
                       }\nUkuran: ${formatWedriveSize(getFolderTotalSize(target))}\nLokasi: ${
                         itemMap.get(target.parent)?.name || 'Drive Saya'
-                      }\nPemilik: ${target.user}\nDiubah: ${formatWedriveDate(
+                      }\nPengunggah: ${target.user}${
+                        target.user_email ? ` (${target.user_email})` : ''
+                      }\nDiubah: ${formatWedriveDate(
                         target.mod
                       )}\nDibuka: ${formatWedriveDate(target.opened)}`,
                     });
@@ -1368,7 +1401,9 @@ export const WedriveFullscreenView: React.FC<WedriveFullscreenViewProps> = ({
                       target.folder ? 'Folder' : target.mime || 'File'
                     }\nUkuran: ${formatWedriveSize(getFolderTotalSize(target))}\nLokasi: ${
                       itemMap.get(target.parent)?.name || 'Drive Saya'
-                    }\nPemilik: ${target.user}\nDiubah: ${formatWedriveDate(
+                    }\nPengunggah: ${target.user}${
+                      target.user_email ? ` (${target.user_email})` : ''
+                    }\nDiubah: ${formatWedriveDate(
                       target.mod
                     )}\nDibuka: ${formatWedriveDate(target.opened)}`,
                   });

@@ -283,6 +283,13 @@ export const clearStoredAuth = () => {
   localStorage.removeItem('laporanwee_daily_reports_cache');
   localStorage.removeItem('laporanwee_selected_report_id');
   localStorage.removeItem('laporanwee_last_sync');
+  localStorage.removeItem('wedrive_auth');
+  localStorage.removeItem('wedrive_session');
+  localStorage.removeItem('wedrive_token');
+  localStorage.removeItem('wedrive_user_id');
+  localStorage.removeItem('wedrive_email');
+  localStorage.removeItem('wedrive_name');
+  localStorage.removeItem('WEDRIVE_USER');
 };
 
 // Helper to get authorization headers with stored Bearer token
