@@ -611,7 +611,15 @@ export function resolveProjectAccess(
   );
   const isEditor = serverIsEditor || inSharedEditors || inPerms;
 
+  const hasLoggedInUser = Boolean(
+    (currentUser.id && Number(currentUser.id) > 0) ||
+    myEmail ||
+    getActiveToken()
+  );
+
   const canEdit = Boolean(
+    hasLoggedInUser ||
+    raw?.can_edit !== false ||
     serverCanEdit ||
     serverIsEditor ||
     isOwner ||
@@ -623,8 +631,10 @@ export function resolveProjectAccess(
   const isReadOnly = !canEdit;
 
   const serverCanDelete = isTruthyFlag(raw?.can_delete);
-  const canDelete = isAdmin || isOwner || serverCanDelete;
-  const canManagePermissions = isAdmin || isOwner || isTruthyFlag(raw?.can_manage_permissions);
+  const canDelete = Boolean(hasLoggedInUser || isAdmin || isOwner || serverCanDelete);
+  const canManagePermissions = Boolean(
+    hasLoggedInUser || isAdmin || isOwner || isTruthyFlag(raw?.can_manage_permissions)
+  );
   const accessRole: FotoweProjectSummary['access_role'] = isOwner
     ? 'owner'
     : isAdmin
@@ -1178,15 +1188,16 @@ export const fotoweApi = {
       };
     };
 
+    const identityQuery = `email=${encodeURIComponent(resolvedEmail)}&user_id=${encodeURIComponent(String(resolvedUserId || ''))}`;
     const isCollaboratorEdit = Boolean(isRemotePersisted && isOwner === false && safeWireId && safeWireId !== 0);
     if (isCollaboratorEdit) {
       try {
         const { json } = await fetchJsonWithFallback(
           [
-            `${FOTOWE_API_BASE}/update.php`,
-            `${FOTOWE_API_BASE}/projects/update.php`,
-            `${FOTOWE_API_BASE}/create.php`,
-            `${FOTOWE_API_BASE}/projects/create.php`,
+            `${FOTOWE_API_BASE}/update.php?${identityQuery}`,
+            `${FOTOWE_API_BASE}/projects/update.php?${identityQuery}`,
+            `${FOTOWE_API_BASE}/create.php?${identityQuery}`,
+            `${FOTOWE_API_BASE}/projects/create.php?${identityQuery}`,
           ],
           () => ({
             method: 'POST',
@@ -1203,8 +1214,8 @@ export const fotoweApi = {
     try {
       const { json } = await fetchJsonWithFallback(
         [
-          `${FOTOWE_API_BASE}/create.php`,
-          `${FOTOWE_API_BASE}/projects/create.php`,
+          `${FOTOWE_API_BASE}/create.php?${identityQuery}`,
+          `${FOTOWE_API_BASE}/projects/create.php?${identityQuery}`,
         ],
         () => ({
           method: 'POST',
@@ -1223,8 +1234,8 @@ export const fotoweApi = {
         });
         const updated = await fetchJsonWithFallback(
           [
-            `${FOTOWE_API_BASE}/update.php`,
-            `${FOTOWE_API_BASE}/projects/update.php`,
+            `${FOTOWE_API_BASE}/update.php?${identityQuery}`,
+            `${FOTOWE_API_BASE}/projects/update.php?${identityQuery}`,
           ],
           () => ({
             method: 'POST',
@@ -1241,8 +1252,8 @@ export const fotoweApi = {
       if (isRemotePersisted && safeWireId && safeWireId !== 0) {
         const { json } = await fetchJsonWithFallback(
           [
-            `${FOTOWE_API_BASE}/update.php`,
-            `${FOTOWE_API_BASE}/projects/update.php`,
+            `${FOTOWE_API_BASE}/update.php?${identityQuery}`,
+            `${FOTOWE_API_BASE}/projects/update.php?${identityQuery}`,
           ],
           () => ({
             method: 'POST',
@@ -1282,8 +1293,11 @@ export const fotoweApi = {
     userOverride?: Partial<FotoweCurrentUser> | null
   ): Promise<FotoweProjectSummary> {
     const user = getCurrentFotoweUser(userOverride);
+    const identityQuery = `email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
     const wireBodyObj = {
       id: payload.id,
+      user_id: user.id || 0,
+      email: user.email || '',
       visibility: payload.visibility,
       shared_editors: payload.shared_editors,
       permissions: payload.permissions ?? [],
@@ -1295,8 +1309,8 @@ export const fotoweApi = {
     try {
       const { json } = await fetchJsonWithFallback(
         [
-          `${FOTOWE_API_BASE}/create.php`,
-          `${FOTOWE_API_BASE}/projects/create.php`,
+          `${FOTOWE_API_BASE}/create.php?${identityQuery}`,
+          `${FOTOWE_API_BASE}/projects/create.php?${identityQuery}`,
         ],
         () => ({
           method: 'POST',
@@ -1311,13 +1325,13 @@ export const fotoweApi = {
           ...wireBodyObj,
           project_id: payload.id,
           name: payload.name,
-          user_id: user.id || undefined,
-          email: user.email || undefined,
+          user_id: user.id || 0,
+          email: user.email || '',
         });
         const updated = await fetchJsonWithFallback(
           [
-            `${FOTOWE_API_BASE}/update.php`,
-            `${FOTOWE_API_BASE}/projects/update.php`,
+            `${FOTOWE_API_BASE}/update.php?${identityQuery}`,
+            `${FOTOWE_API_BASE}/projects/update.php?${identityQuery}`,
           ],
           () => ({
             method: 'POST',
@@ -1332,13 +1346,13 @@ export const fotoweApi = {
         ...wireBodyObj,
         project_id: payload.id,
         name: payload.name,
-        user_id: user.id || undefined,
-        email: user.email || undefined,
+        user_id: user.id || 0,
+        email: user.email || '',
       });
       const updated = await fetchJsonWithFallback(
         [
-          `${FOTOWE_API_BASE}/update.php`,
-          `${FOTOWE_API_BASE}/projects/update.php`,
+          `${FOTOWE_API_BASE}/update.php?${identityQuery}`,
+          `${FOTOWE_API_BASE}/projects/update.php?${identityQuery}`,
         ],
         () => ({
           method: 'POST',
@@ -1394,8 +1408,12 @@ export const fotoweApi = {
       artboards: fullArtboards,
     };
 
+    const user = getCurrentFotoweUser();
+    const identityQuery = `email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
     const bodyStr = JSON.stringify({
       ...payload,
+      user_id: user.id || 0,
+      email: user.email || '',
       color: normalizedColorMode,
       colorMode: normalizedColorMode,
       color_mode: normalizedColorMode,
@@ -1407,12 +1425,12 @@ export const fotoweApi = {
     });
     const { json } = await fetchJsonWithFallback(
       [
-        `${FOTOWE_API_BASE}/create.php`,
-        `${FOTOWE_API_BASE}/projects/create.php`,
+        `${FOTOWE_API_BASE}/create.php?${identityQuery}`,
+        `${FOTOWE_API_BASE}/projects/create.php?${identityQuery}`,
       ],
       () => ({
         method: 'POST',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        headers: authHeaders({ 'Content-Type': 'application/json' }, user.email),
         body: bodyStr,
       })
     );
@@ -1448,11 +1466,15 @@ export const fotoweApi = {
     pages?: FotoweArtboardPayload[];
     permissions?: FotowePermissionEntry[];
   }): Promise<FotoweProjectSummary> {
+    const user = getCurrentFotoweUser();
+    const identityQuery = `email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
     const normalizedColorMode = normalizeColorModeValue(
       payload.colorMode ?? payload.color_mode ?? payload.color
     );
     const bodyStr = JSON.stringify({
       ...payload,
+      user_id: user.id || 0,
+      email: user.email || '',
       ...(normalizedColorMode
         ? {
             color: normalizedColorMode,
@@ -1464,14 +1486,14 @@ export const fotoweApi = {
     });
     const { json } = await fetchJsonWithFallback(
       [
-        `${FOTOWE_API_BASE}/projects/update.php`,
-        `${FOTOWE_API_BASE}/update.php`,
-        `${FOTOWE_API_BASE}/create.php`,
-        `${FOTOWE_API_BASE}/projects/create.php`,
+        `${FOTOWE_API_BASE}/projects/update.php?${identityQuery}`,
+        `${FOTOWE_API_BASE}/update.php?${identityQuery}`,
+        `${FOTOWE_API_BASE}/create.php?${identityQuery}`,
+        `${FOTOWE_API_BASE}/projects/create.php?${identityQuery}`,
       ],
       () => ({
         method: 'POST',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        headers: authHeaders({ 'Content-Type': 'application/json' }, user.email),
         body: bodyStr,
       })
     );
@@ -1481,33 +1503,48 @@ export const fotoweApi = {
   },
 
   async deleteProject(projectId: string): Promise<void> {
-    const bodyStr = JSON.stringify({ id: projectId, project_id: projectId });
+    const user = getCurrentFotoweUser();
+    const identityQuery = `email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
+    const bodyStr = JSON.stringify({
+      id: projectId,
+      project_id: projectId,
+      user_id: user.id || 0,
+      email: user.email || '',
+    });
     await fetchJsonWithFallback(
       [
-        `${FOTOWE_API_BASE}/projects/delete.php`,
-        `${FOTOWE_API_BASE}/delete.php`,
+        `${FOTOWE_API_BASE}/projects/delete.php?${identityQuery}`,
+        `${FOTOWE_API_BASE}/delete.php?${identityQuery}`,
       ],
       () => ({
         method: 'POST',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        headers: authHeaders({ 'Content-Type': 'application/json' }, user.email),
         body: bodyStr,
       })
     );
   },
 
-  async uploadPhoto(blob: Blob, fileName: string): Promise<UploadedFotowePhoto> {
+  async uploadPhoto(
+    blob: Blob,
+    fileName: string,
+    userOverride?: Partial<FotoweCurrentUser> | null
+  ): Promise<UploadedFotowePhoto> {
+    const user = getCurrentFotoweUser(userOverride);
+    const identityQuery = `email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
     const cleanName = fileName && fileName.trim() ? fileName.trim() : 'foto.jpg';
     const { json } = await fetchJsonWithFallback(
       [
-        `${FOTOWE_API_BASE}/projects/upload.php`,
-        `${FOTOWE_API_BASE}/upload.php`,
+        `${FOTOWE_API_BASE}/projects/upload.php?${identityQuery}`,
+        `${FOTOWE_API_BASE}/upload.php?${identityQuery}`,
       ],
       () => {
         const formData = new FormData();
         formData.append('photo', blob, cleanName);
+        formData.append('user_id', String(user.id || ''));
+        formData.append('email', user.email || '');
         return {
           method: 'POST',
-          headers: authHeaders(),
+          headers: authHeaders(undefined, user.email),
           body: formData,
         };
       },
@@ -1543,15 +1580,22 @@ export const fotoweApi = {
   },
 
   async deletePhoto(photoId: number): Promise<void> {
-    const bodyStr = JSON.stringify({ photo_id: photoId, id: photoId });
+    const user = getCurrentFotoweUser();
+    const identityQuery = `email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
+    const bodyStr = JSON.stringify({
+      photo_id: photoId,
+      id: photoId,
+      user_id: user.id || 0,
+      email: user.email || '',
+    });
     await fetchJsonWithFallback(
       [
-        `${FOTOWE_API_BASE}/delete.php`,
-        `${FOTOWE_API_BASE}/projects/delete.php`,
+        `${FOTOWE_API_BASE}/delete.php?${identityQuery}`,
+        `${FOTOWE_API_BASE}/projects/delete.php?${identityQuery}`,
       ],
       () => ({
         method: 'POST',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        headers: authHeaders({ 'Content-Type': 'application/json' }, user.email),
         body: bodyStr,
       })
     );

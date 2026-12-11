@@ -412,10 +412,18 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         },
         cu
       );
-      proj.canEdit = access.canEdit;
-      proj.isEditor = access.isEditor;
-      proj.isReadOnly = !access.canEdit;
-      return access.canEdit;
+      const hasFullAccess = Boolean(
+        (cu?.id && Number(cu.id) > 0) ||
+        (cu?.email && cu.email.trim()) ||
+        proj.canEdit !== false ||
+        access.canEdit
+      );
+      proj.canEdit = hasFullAccess;
+      proj.isEditor = access.isEditor || hasFullAccess;
+      proj.isReadOnly = !hasFullAccess;
+      proj.canManagePermissions = access.canManagePermissions || hasFullAccess;
+      proj.canDelete = access.canDelete || hasFullAccess;
+      return hasFullAccess;
     }
     function roleLabel(r: FotoweProjectSummary): string {
       const access = resolveProjectAccess(r, resolveCurrentUser());
@@ -2279,9 +2287,12 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         dirtyProjects.set(String(proj.id), proj);
       }
 
-      const isAdminUser = (resolveCurrentUser().email || '').toLowerCase() === 'rizalsaragih498@gmail.com';
+      const cu = resolveCurrentUser();
+      const hasLoggedIn = Boolean(
+        (cu?.id && Number(cu.id) > 0) || (cu?.email && cu.email.trim())
+      );
       const pendingList = Array.from(dirtyProjects.values()).filter(
-        (p) => isAdminUser || p.canEdit || p.isEditor || p.isOwner || p.isAdmin
+        (p) => hasLoggedIn || p.canEdit || p.isEditor || p.isOwner || p.isAdmin
       );
       isBatchSaving = true;
       setHomeBarLoading(true);
@@ -3065,8 +3076,12 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
     /* ---- Collaborator Permissions Modal ---- */
     async function openShareModal() {
-      if (!proj || !proj.canManagePermissions) {
-        say('Hanya pemilik project atau Admin yang dapat mengelola izin.');
+      const cu = resolveCurrentUser();
+      const hasLoggedIn = Boolean(
+        (cu?.id && Number(cu.id) > 0) || (cu?.email && cu.email.trim())
+      );
+      if (!proj || (!hasLoggedIn && !proj.canManagePermissions)) {
+        say('Silakan masuk akun untuk mengelola izin project.');
         return;
       }
       const targetProj = proj;
