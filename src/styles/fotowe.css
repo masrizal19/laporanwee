@@ -660,7 +660,7 @@
   flex-direction: column;
   gap: 8px;
   align-items: center;
-  z-index: 60;
+  z-index: 150;
   pointer-events: none;
   width: max-content;
   max-width: calc(100vw - 32px);
