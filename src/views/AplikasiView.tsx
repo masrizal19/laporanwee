@@ -1,7 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Camera, CheckCircle2, ArrowRight, Grid2X2, Loader2, Disc3, Cloud } from 'lucide-react';
+import { Camera, CheckCircle2, ArrowRight, Grid2X2, Loader2, Disc3, Cloud, PenTool } from 'lucide-react';
 import { REGISTERED_APPS, RegisteredApp } from '../data/appsRegistry';
 import { syncWedriveSession, WEDRIVE_PUBLIC_URL } from '../utils/wedriveApi';
+import { syncWedesainSession, WEDESAIN_PUBLIC_URL } from '../utils/wedesainApi';
 
 export interface AplikasiViewProps {
   onOpenApp: (app: RegisteredApp) => void;
@@ -29,6 +30,8 @@ export const AplikasiView: React.FC<AplikasiViewProps> = ({
     if (launchingId) return;
     if (app.id === 'wedrive') {
       syncWedriveSession();
+    } else if (app.id === 'wedesain') {
+      syncWedesainSession();
     }
     setLaunchingId(app.id);
     onAddToast?.(`Membuka ${app.name}...`);
@@ -163,6 +166,29 @@ export const AplikasiView: React.FC<AplikasiViewProps> = ({
                         </span>
                       </div>
                     </div>
+                  ) : app.iconType === 'design' ? (
+                    <div className="relative mb-5 flex h-44 w-full items-center justify-center overflow-hidden rounded-[20px] bg-gradient-to-br from-[#221a4c] via-[#432889] to-[#7c3aed] border border-white/20">
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-4 rounded-xl border border-dashed border-white/25"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute -right-5 -bottom-5 h-24 w-24 rounded-full bg-[#38bdf8]/30 blur-xl"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute -left-4 -top-4 h-20 w-20 rounded-full bg-[#f472b6]/30 blur-xl"
+                      />
+                      <div className="relative z-10 flex flex-col items-center gap-2.5 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-105 group-active:scale-95">
+                        <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-white/95 text-[#432889] shadow-sm border border-white/40">
+                          <PenTool className="h-7 w-7 stroke-[2] text-[#6d28d9]" aria-hidden="true" />
+                        </div>
+                        <span className="text-xs font-extrabold tracking-tight text-white">
+                          WeDesain<span className="text-[#f472b6]">.</span>
+                        </span>
+                      </div>
+                    </div>
                   ) : (
                     <div className="relative mb-5 flex h-44 w-full items-center justify-center overflow-hidden rounded-[20px] bg-gradient-to-br from-[#f6e6cf] via-[#f1d8e4] to-[#d9d3f5] dark:from-[#322846] dark:via-[#2c2238] dark:to-[#22243a] border border-white/60 dark:border-white/10">
                       {/* Viewfinder Corner Framing */}
@@ -204,7 +230,13 @@ export const AplikasiView: React.FC<AplikasiViewProps> = ({
                 {/* Action Footer */}
                 <div className="mt-6 pt-4 border-t border-[var(--line)] flex items-center justify-between gap-3">
                   <a
-                    href={app.id === 'wedrive' ? WEDRIVE_PUBLIC_URL : app.sourceUrl}
+                    href={
+                      app.id === 'wedrive'
+                        ? WEDRIVE_PUBLIC_URL
+                        : app.id === 'wedesain'
+                        ? WEDESAIN_PUBLIC_URL
+                        : app.sourceUrl
+                    }
                     aria-disabled={isLaunching}
                     onClick={(e) => {
                       e.preventDefault();

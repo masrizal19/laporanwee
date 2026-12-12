@@ -9,6 +9,14 @@ import {
   WEDRIVE_INDEX_ORIGIN,
   WEDRIVE_INDEX_URL,
 } from '../utils/wedriveApi';
+import {
+  postWedesainAuthToFrame,
+  setWedesainCsrfToken,
+  syncWedesainSession,
+  wedesainApi,
+  WEDESAIN_INDEX_ORIGIN,
+  WEDESAIN_INDEX_URL,
+} from '../utils/wedesainApi';
 import { AuthUser } from '../types';
 import { FotoweFullscreenView } from './FotoweFullscreenView';
 import { MusikweFullscreenView } from './MusikweFullscreenView';
@@ -33,6 +41,7 @@ export const AplikasiHostView: React.FC<AplikasiHostViewProps> = ({
 }) => {
   const app = findAppBySlug(appSlug);
   const wedriveIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const wedesainIframeRef = useRef<HTMLIFrameElement | null>(null);
   const [verifiedAccount, setVerifiedAccount] = useState<{
     id?: string | number;
     email?: string;
@@ -98,6 +107,17 @@ export const AplikasiHostView: React.FC<AplikasiHostViewProps> = ({
     postWedriveAuthToFrame(wedriveIframeRef.current?.contentWindow, session);
   }, [activeAuthToken, activeUserId, activeUserName, activeUserEmail]);
 
+  const pushWedesainAuth = useCallback(() => {
+    const session = syncWedesainSession({
+      token: activeAuthToken,
+      userId: activeUserId,
+      name: activeUserName,
+      email: activeUserEmail,
+    });
+    postWedesainAuthToFrame(wedesainIframeRef.current?.contentWindow, session);
+    return session;
+  }, [activeAuthToken, activeUserId, activeUserName, activeUserEmail]);
+
   // Keep /Aplikasi/Wedrive URL clean (strip query params if any), sync storage, and handle postMessage handshake
   useEffect(() => {
     if (!app || app.id !== 'wedrive') return;
@@ -135,6 +155,90 @@ export const AplikasiHostView: React.FC<AplikasiHostViewProps> = ({
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
   }, [app, pushWedriveAuth, onBackToHub]);
+
+  // Keep /Aplikasi/wedesain URL clean, sync session + CSRF, and bridge postMessage auth/API calls
+  useEffect(() => {
+    if (!app || app.id !== 'wedesain') return;
+
+    try {
+      if (window.location.search && /^\/aplikasi\/wedesain$/i.test(window.location.pathname)) {
+        window.history.replaceState({}, '', '/Aplikasi/wedesain');
+      }
+    } catch {
+      // ignore history errors
+    }
+
+    pushWedesainAuth();
+
+    const onMessage = async (event: MessageEvent) => {
+      if (event.origin !== WEDESAIN_INDEX_ORIGIN && event.origin !== window.location.origin) {
+        return;
+      }
+      const raw = event.data;
+      if (!raw) return;
+
+      const msgType = typeof raw === 'string' ? raw : String(raw.type || raw.action || '').trim();
+      if (
+        msgType === 'WEDESAIN_REQUEST_AUTH' ||
+        msgType === 'WEDESAIN_READY' ||
+        msgType === 'WEDESAIN_REQUEST_CSRF' ||
+        msgType === 'request_auth'
+      ) {
+        if (typeof raw === 'object' && typeof raw.csrf_token === 'string' && raw.csrf_token) {
+          setWedesainCsrfToken(raw.csrf_token);
+        }
+        pushWedesainAuth();
+        return;
+      }
+
+      if (
+        msgType === 'WEDESAIN_NAVIGATE_BACK' ||
+        msgType === 'WEDESAIN_BACK' ||
+        msgType === 'LAPORANWE_BACK'
+      ) {
+        onBackToHub();
+        return;
+      }
+
+      if (
+        typeof raw === 'object' &&
+        (msgType === 'WEDESAIN_API_REQUEST' || msgType === 'WEDESAIN_API_CALL') &&
+        raw.endpoint
+      ) {
+        const requestId = raw.requestId ?? raw.id ?? null;
+        try {
+          const result = await wedesainApi.request(String(raw.endpoint), {
+            method: raw.method || 'POST',
+            query: raw.query,
+            body: raw.body ?? raw.payload ?? null,
+          });
+          wedesainIframeRef.current?.contentWindow?.postMessage(
+            {
+              type: 'WEDESAIN_API_RESPONSE',
+              requestId,
+              ok: true,
+              data: result,
+            },
+            WEDESAIN_INDEX_ORIGIN
+          );
+        } catch (err: any) {
+          wedesainIframeRef.current?.contentWindow?.postMessage(
+            {
+              type: 'WEDESAIN_API_RESPONSE',
+              requestId,
+              ok: false,
+              error: err?.message || 'Permintaan API WeDesain gagal.',
+              status: err?.status,
+            },
+            WEDESAIN_INDEX_ORIGIN
+          );
+        }
+      }
+    };
+
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [app, pushWedesainAuth, onBackToHub]);
 
   if (!app) {
     return (
@@ -193,6 +297,26 @@ export const AplikasiHostView: React.FC<AplikasiHostViewProps> = ({
             pushWedriveAuth();
             window.setTimeout(pushWedriveAuth, 250);
             window.setTimeout(pushWedriveAuth, 800);
+          }}
+        />
+      </div>
+    );
+  }
+
+  if (app.id === 'wedesain') {
+    return (
+      <div className="fixed inset-0 z-[60] w-screen h-[100dvh] bg-[#f6f6f7] overflow-hidden">
+        <iframe
+          ref={wedesainIframeRef}
+          key={`wedesain-${accountKey}`}
+          src={WEDESAIN_INDEX_URL}
+          title="WeDesain"
+          className="block w-full h-full border-0"
+          allow="clipboard-read; clipboard-write"
+          onLoad={() => {
+            pushWedesainAuth();
+            window.setTimeout(pushWedesainAuth, 250);
+            window.setTimeout(pushWedesainAuth, 800);
           }}
         />
       </div>

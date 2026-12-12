@@ -292,6 +292,15 @@ export const clearStoredAuth = () => {
   localStorage.removeItem('wedrive_name');
   localStorage.removeItem('wedrive_quota_bytes');
   localStorage.removeItem('WEDRIVE_USER');
+  localStorage.removeItem('wedesain_auth');
+  localStorage.removeItem('wedesain_session');
+  localStorage.removeItem('wedesain_token');
+  localStorage.removeItem('wedesain_auth_token');
+  localStorage.removeItem('wedesain_user_id');
+  localStorage.removeItem('wedesain_email');
+  localStorage.removeItem('wedesain_name');
+  localStorage.removeItem('wedesain_csrf_token');
+  localStorage.removeItem('WEDESAIN_USER');
   try {
     sessionStorage.removeItem('wedrive_auth');
     sessionStorage.removeItem('wedrive_session');
@@ -302,6 +311,15 @@ export const clearStoredAuth = () => {
     sessionStorage.removeItem('wedrive_name');
     sessionStorage.removeItem('wedrive_quota_bytes');
     sessionStorage.removeItem('WEDRIVE_USER');
+    sessionStorage.removeItem('wedesain_auth');
+    sessionStorage.removeItem('wedesain_session');
+    sessionStorage.removeItem('wedesain_token');
+    sessionStorage.removeItem('wedesain_auth_token');
+    sessionStorage.removeItem('wedesain_user_id');
+    sessionStorage.removeItem('wedesain_email');
+    sessionStorage.removeItem('wedesain_name');
+    sessionStorage.removeItem('wedesain_csrf_token');
+    sessionStorage.removeItem('WEDESAIN_USER');
   } catch {
     // ignore storage errors
   }

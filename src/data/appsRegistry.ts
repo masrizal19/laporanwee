@@ -7,7 +7,7 @@ export interface RegisteredApp {
   status: 'available' | 'maintenance';
   statusLabel: string;
   sourceUrl: string;
-  iconType: 'camera' | 'music' | 'drive';
+  iconType: 'camera' | 'music' | 'drive' | 'design';
 }
 
 export const REGISTERED_APPS: RegisteredApp[] = [
@@ -46,6 +46,18 @@ export const REGISTERED_APPS: RegisteredApp[] = [
     statusLabel: 'Tersedia',
     sourceUrl: '/Aplikasi/Wedrive',
     iconType: 'drive',
+  },
+  {
+    id: 'wedesain',
+    slug: 'wedesain',
+    name: 'WeDesain',
+    category: 'Desain Grafis & Web',
+    description:
+      'Editor desain visual dan halaman interaktif lengkap dengan template siap pakai, unggah media, riwayat versi, preferensi tema, dan publikasi instan.',
+    status: 'available',
+    statusLabel: 'Tersedia',
+    sourceUrl: '/Aplikasi/wedesain',
+    iconType: 'design',
   },
 ];
 

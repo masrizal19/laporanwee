@@ -18,6 +18,7 @@ import { FloatingMusikweMiniPlayer } from './components/FloatingMusikweMiniPlaye
 import { MusikWeProvider, useMusikWe } from './context/MusikWeContext';
 import { findAppBySlug, RegisteredApp } from './data/appsRegistry';
 import { syncWedriveSession } from './utils/wedriveApi';
+import { syncWedesainSession } from './utils/wedesainApi';
 import { isUserAdmin } from './utils/userUtils';
 import {
   api,
@@ -1227,6 +1228,12 @@ function AppContent() {
         name: user?.full_name || user?.name,
         email: user?.email,
       });
+    } else if (app.id === 'wedesain') {
+      syncWedesainSession({
+        userId: user?.id,
+        name: user?.full_name || user?.name,
+        email: user?.email,
+      });
     }
     setActiveAppSlug(app.slug);
     navigateToPath(`/Aplikasi/${app.slug}`);
@@ -2179,7 +2186,9 @@ function AppContent() {
             onAddToast={addToast}
           />
         </Suspense>
-        {slug.toLowerCase() !== 'musikwe' && slug.toLowerCase() !== 'wedrive' && (
+        {slug.toLowerCase() !== 'musikwe' &&
+          slug.toLowerCase() !== 'wedrive' &&
+          slug.toLowerCase() !== 'wedesain' && (
           <FloatingMusikweMiniPlayer
             onOpenMusikwe={() => {
               setActiveAppSlug('Musikwe');
