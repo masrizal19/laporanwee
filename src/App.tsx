@@ -311,6 +311,9 @@ function AppContent() {
       }
       return null;
     };
+    const path = window.location.pathname.split('?')[0];
+    const appPath = normalizeAplikasiPath(path);
+    if (appPath) return appPath;
     if (hashPart) {
       const appHash = normalizeAplikasiPath(hashPart);
       if (appHash) return appHash;
@@ -330,9 +333,6 @@ function AppContent() {
     if (validPaths.includes(hashPart)) {
       return hashPart;
     }
-    const path = window.location.pathname.split('?')[0];
-    const appPath = normalizeAplikasiPath(path);
-    if (appPath) return appPath;
     if (path.startsWith('/chat')) {
       return path.includes('preview-file') ? '/chat/preview-file' : '/chat';
     }
@@ -581,7 +581,7 @@ function AppContent() {
     'galeri-lampiran': '/galeri-berkas',
     'galeri-berkas': '/galeri-berkas',
     'aplikasi': '/Aplikasi',
-    'aplikasi-detail': activeAppSlug ? `/Aplikasi/${activeAppSlug}` : '/Aplikasi/Fotowe',
+    'aplikasi-detail': activeAppSlug ? `/Aplikasi/${activeAppSlug}` : '/Aplikasi',
     'pengajuan-barang-export': '/pengajuan-barang/export',
   };
 
@@ -589,6 +589,7 @@ function AppContent() {
     const initialPath = getPathFromLocation();
     if (initialPath === '/login' || initialPath === '/register') return 'dashboard';
     if (/^\/aplikasi\/[^/]+$/i.test(initialPath)) return 'aplikasi-detail';
+    if (/^\/aplikasi$/i.test(initialPath)) return 'aplikasi';
     return pathToViewMap[initialPath] || 'dashboard';
   });
 
@@ -604,10 +605,19 @@ function AppContent() {
           setCurrentView('aplikasi-detail');
         }
       } else {
-        const targetView = pathToViewMap[currentPath];
+        if (activeAppSlug) {
+          setActiveAppSlug('');
+        }
+        const targetView =
+          pathToViewMap[currentPath] || (/^\/aplikasi$/i.test(currentPath) ? 'aplikasi' : undefined);
         if (targetView && targetView !== currentView) {
           setCurrentView(targetView);
         }
+      }
+      if (/^\/aplikasi$/i.test(currentPath)) {
+        try {
+          sessionStorage.removeItem('laporanwee_post_login_redirect');
+        } catch (_) {}
       }
       if (typeof window !== 'undefined') {
         const params = new URLSearchParams(window.location.search);
@@ -1216,6 +1226,9 @@ function AppContent() {
   viewToPathMapRef.current = viewToPathMap;
 
   const handleNavigate = useCallback((view: ViewType) => {
+    if (view !== 'aplikasi-detail') {
+      setActiveAppSlug('');
+    }
     const targetPath = viewToPathMapRef.current[view] || '/dashboard';
     navigateToPath(targetPath);
     setCurrentView(view);
@@ -2164,8 +2177,8 @@ function AppContent() {
   }
 
   // Standalone full-screen application view (zero LaporanWe sidebar, header, or dashboard chrome)
-  if (currentView === 'aplikasi-detail' || /^\/aplikasi\/[^/]+$/i.test(currentPath)) {
-    const slug = activeAppSlug || extractAppSlugFromPath(currentPath) || 'Fotowe';
+  if (/^\/aplikasi\/[^/]+$/i.test(currentPath)) {
+    const slug = extractAppSlugFromPath(currentPath) || activeAppSlug;
     const handleBackToPrevious = () => {
       const targetFallback = previousLaporanWePathRef.current || '/dashboard';
       if (window.history.length > 1 && document.referrer.startsWith(window.location.origin)) {

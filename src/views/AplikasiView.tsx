@@ -112,19 +112,27 @@ export const AplikasiView: React.FC<AplikasiViewProps> = ({
           {availableApps.map((app) => {
             const isLaunching = launchingId === app.id;
 
+            const isExplicitButtonOnly = app.id === 'wedrive';
+
             return (
               <article
                 key={app.id}
-                role="button"
-                tabIndex={0}
-                onClick={() => handleLaunch(app)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    handleLaunch(app);
-                  }
-                }}
-                className="group relative flex flex-col justify-between rounded-[28px] border border-[var(--line)] bg-[var(--glass)] dark:bg-white/[0.05] backdrop-blur-2xl p-5 sm:p-6 shadow-[var(--shadow-card)] transition-all duration-200 hover:-translate-y-1 hover:bg-[var(--glass-solid)] dark:hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lav-deep)] cursor-pointer text-left"
+                role={isExplicitButtonOnly ? undefined : 'button'}
+                tabIndex={isExplicitButtonOnly ? undefined : 0}
+                onClick={isExplicitButtonOnly ? undefined : () => handleLaunch(app)}
+                onKeyDown={
+                  isExplicitButtonOnly
+                    ? undefined
+                    : (e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          handleLaunch(app);
+                        }
+                      }
+                }
+                className={`group relative flex flex-col justify-between rounded-[28px] border border-[var(--line)] bg-[var(--glass)] dark:bg-white/[0.05] backdrop-blur-2xl p-5 sm:p-6 shadow-[var(--shadow-card)] transition-all duration-200 hover:-translate-y-1 hover:bg-[var(--glass-solid)] dark:hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lav-deep)] ${
+                  isExplicitButtonOnly ? '' : 'cursor-pointer'
+                } text-left`}
               >
                 <div>
                   {/* Thumbnail Visual Identitas Aplikasi */}
