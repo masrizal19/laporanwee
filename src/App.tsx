@@ -17,7 +17,7 @@ import { ToastContainer } from './components/Toast';
 import { FloatingMusikweMiniPlayer } from './components/FloatingMusikweMiniPlayer';
 import { MusikWeProvider, useMusikWe } from './context/MusikWeContext';
 import { findAppBySlug, RegisteredApp } from './data/appsRegistry';
-import { buildWedriveLaunchQuery, syncWedriveSession } from './utils/wedriveApi';
+import { redirectToWedriveIndex } from './utils/wedriveApi';
 import { isUserAdmin } from './utils/userUtils';
 import {
   api,
@@ -1221,17 +1221,19 @@ function AppContent() {
   }, []);
 
   const handleOpenApp = useCallback((app: RegisteredApp) => {
-    setActiveAppSlug(app.slug);
     if (app.id === 'wedrive') {
-      const session = syncWedriveSession({
-        userId: user?.id,
-        name: user?.full_name || user?.name,
-        email: user?.email,
-      });
-      navigateToPath(`/Aplikasi/${app.slug}${buildWedriveLaunchQuery(session)}`);
-    } else {
-      navigateToPath(`/Aplikasi/${app.slug}`);
+      redirectToWedriveIndex(
+        {
+          userId: user?.id,
+          name: user?.full_name || user?.name,
+          email: user?.email,
+        },
+        false
+      );
+      return;
     }
+    setActiveAppSlug(app.slug);
+    navigateToPath(`/Aplikasi/${app.slug}`);
     setCurrentView('aplikasi-detail');
   }, [user?.id, user?.full_name, user?.name, user?.email]);
 
@@ -2181,7 +2183,7 @@ function AppContent() {
             onAddToast={addToast}
           />
         </Suspense>
-        {slug.toLowerCase() !== 'musikwe' && (
+        {slug.toLowerCase() !== 'musikwe' && slug.toLowerCase() !== 'wedrive' && (
           <FloatingMusikweMiniPlayer
             onOpenMusikwe={() => {
               setActiveAppSlug('Musikwe');

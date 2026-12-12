@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Camera, CheckCircle2, ArrowRight, Grid2X2, Loader2, Disc3, Cloud } from 'lucide-react';
 import { REGISTERED_APPS, RegisteredApp } from '../data/appsRegistry';
-import { buildWedrivePublicLaunchUrl, syncWedriveSession } from '../utils/wedriveApi';
+import { buildWedriveDirectIndexUrl, redirectToWedriveIndex } from '../utils/wedriveApi';
 
 export interface AplikasiViewProps {
   onOpenApp: (app: RegisteredApp) => void;
@@ -27,9 +27,6 @@ export const AplikasiView: React.FC<AplikasiViewProps> = ({
 
   const handleLaunch = (app: RegisteredApp) => {
     if (launchingId) return;
-    if (app.id === 'wedrive') {
-      syncWedriveSession();
-    }
     setLaunchingId(app.id);
     onAddToast?.(`Membuka ${app.name}...`);
 
@@ -38,9 +35,14 @@ export const AplikasiView: React.FC<AplikasiViewProps> = ({
     }
     launchTimerRef.current = window.setTimeout(() => {
       launchTimerRef.current = null;
+      if (app.id === 'wedrive') {
+        redirectToWedriveIndex(undefined, false);
+        setLaunchingId(null);
+        return;
+      }
       onOpenApp(app);
       setLaunchingId(null);
-    }, 180);
+    }, 120);
   };
 
   return (
@@ -204,7 +206,7 @@ export const AplikasiView: React.FC<AplikasiViewProps> = ({
                 {/* Action Footer */}
                 <div className="mt-6 pt-4 border-t border-[var(--line)] flex items-center justify-between gap-3">
                   <a
-                    href={app.id === 'wedrive' ? buildWedrivePublicLaunchUrl() : app.sourceUrl}
+                    href={app.id === 'wedrive' ? buildWedriveDirectIndexUrl() : app.sourceUrl}
                     aria-disabled={isLaunching}
                     onClick={(e) => {
                       e.preventDefault();
