@@ -17,7 +17,7 @@ import { ToastContainer } from './components/Toast';
 import { FloatingMusikweMiniPlayer } from './components/FloatingMusikweMiniPlayer';
 import { MusikWeProvider, useMusikWe } from './context/MusikWeContext';
 import { findAppBySlug, RegisteredApp } from './data/appsRegistry';
-import { redirectToWedriveIndex } from './utils/wedriveApi';
+import { syncWedriveSession } from './utils/wedriveApi';
 import { isUserAdmin } from './utils/userUtils';
 import {
   api,
@@ -1222,15 +1222,11 @@ function AppContent() {
 
   const handleOpenApp = useCallback((app: RegisteredApp) => {
     if (app.id === 'wedrive') {
-      redirectToWedriveIndex(
-        {
-          userId: user?.id,
-          name: user?.full_name || user?.name,
-          email: user?.email,
-        },
-        false
-      );
-      return;
+      syncWedriveSession({
+        userId: user?.id,
+        name: user?.full_name || user?.name,
+        email: user?.email,
+      });
     }
     setActiveAppSlug(app.slug);
     navigateToPath(`/Aplikasi/${app.slug}`);
