@@ -18,7 +18,8 @@ import {
   FotoweSlotPayload,
   UploadedFotowePhoto,
 } from '../utils/fotoweApi';
-import { FotoweGalleryFile, FotoweGalleryModal } from '../components/FotoweGalleryModal';
+import { WedrivePickerModal, WedriveSelectedPhoto } from '../components/WedrivePickerModal';
+import { syncWedriveSession } from '../utils/wedriveApi';
 import { getStoredUser, teamService } from '../utils/api';
 import '../styles/fotowe.css';
 
@@ -43,13 +44,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [galleryMode, setGalleryMode] = useState<'home' | 'editor'>('home');
-  const [galleryCanEdit, setGalleryCanEdit] = useState(false);
-  const [galleryColorMode, setGalleryColorMode] = useState<FotoweColorMode>('rgb');
   const isGalleryOpenRef = useRef(false);
   isGalleryOpenRef.current = galleryOpen;
 
   const onSelectGalleryPhotoRef = useRef<
-    (fileUrl: string, file?: FotoweGalleryFile) => Promise<void>
+    (photo: WedriveSelectedPhoto) => Promise<void>
   >(async () => {});
 
   const stored = getStoredUser();
@@ -59,13 +58,21 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     email: userEmail || undefined,
   });
 
+  useEffect(() => {
+    syncWedriveSession({
+      userId: galleryUser.id || undefined,
+      email: galleryUser.email || undefined,
+      name: galleryUser.full_name || galleryUser.name || undefined,
+    });
+  }, [galleryUser.id, galleryUser.email, galleryUser.full_name, galleryUser.name]);
+
   const handleCloseGallery = useCallback(() => {
     setGalleryOpen(false);
   }, []);
 
   const handleSelectGalleryPhoto = useCallback(
-    async (fileUrl: string, file?: FotoweGalleryFile) => {
-      await onSelectGalleryPhotoRef.current(fileUrl, file);
+    async (photo: WedriveSelectedPhoto) => {
+      await onSelectGalleryPhotoRef.current(photo);
     },
     []
   );
@@ -3450,9 +3457,13 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
     function openGalleryModal(mode: 'home' | 'editor') {
       if (disposed) return;
+      const activeUser = resolveCurrentUser();
+      syncWedriveSession({
+        userId: activeUser.id || undefined,
+        email: activeUser.email || undefined,
+        name: activeUser.full_name || activeUser.name || undefined,
+      });
       setGalleryMode(mode);
-      setGalleryCanEdit(mode === 'editor' ? canModify() : false);
-      setGalleryColorMode(proj?.colorMode === 'grayscale' ? 'grayscale' : 'rgb');
       setGalleryOpen(true);
     }
 
@@ -3470,8 +3481,14 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       };
     }
 
-    onSelectGalleryPhotoRef.current = async (fileUrl: string, file?: FotoweGalleryFile) => {
-      if (disposed || !proj || !ab || !fileUrl) return;
+    onSelectGalleryPhotoRef.current = async (photo: WedriveSelectedPhoto) => {
+      const fileUrl = String(photo?.url || '').trim();
+      if (disposed || !fileUrl) return;
+      if (!proj || !ab || $('editor').hidden) {
+        setGalleryOpen(false);
+        toast('Buka project atau pilih template terlebih dahulu untuk memasukkan foto dari WEDRIVE.');
+        return;
+      }
       if (!canModify()) {
         say('Anda hanya memiliki izin melihat project ini.');
         return;
@@ -3482,8 +3499,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         return;
       }
 
-      const fileTitle = file?.title || 'pas-foto.jpg';
-      const corsTarget = file?.cors_url || fileUrl;
+      const fileTitle = photo?.title || 'pas-foto.jpg';
+      const corsTarget = photo?.cors_url || fileUrl;
       let loadedSlotMedia: { img: HTMLImageElement; name: string; blob: Blob } | null = null;
 
       const blob = await fetchPhotoBlobCorsSafe({
@@ -3528,7 +3545,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
       if (disposed) return;
       if (!loadedSlotMedia) {
-        throw new Error('Foto dari galeri gagal dimuat ke kanvas.');
+        throw new Error('Foto dari WEDRIVE gagal dimuat ke kanvas.');
       }
 
       put(st.a, loadedSlotMedia);
@@ -3538,11 +3555,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         activeSlot.imageUrl = fileUrl;
         activeSlot.src = fileUrl;
         activeSlot.corsUrl = corsTarget;
-        activeSlot.thumbUrl = file?.thumb_url || fileUrl;
-        if (file?.file_size) activeSlot.fileSize = file.file_size;
+        activeSlot.thumbUrl = photo?.thumb_url || fileUrl;
+        if (photo?.file_size) activeSlot.fileSize = photo.file_size;
       }
 
-      say(`Foto dari galeri dimasukkan ke Slot ${st.a + 1}.`);
+      say(`Foto dari WEDRIVE dimasukkan ke Slot ${st.a + 1}.`);
       ui();
       renderStrip();
       setGalleryOpen(false);
@@ -3988,14 +4005,16 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       <div id="toasts" role="status" aria-live="polite" />
       </div>
 
-      <FotoweGalleryModal
+      <WedrivePickerModal
         isOpen={galleryOpen}
         mode={galleryMode}
-        canInsertToEditor={galleryCanEdit}
-        activeColorMode={galleryColorMode}
-        currentUser={galleryUser}
+        currentUser={{
+          id: galleryUser.id,
+          email: galleryUser.email,
+          name: galleryUser.full_name || galleryUser.name,
+        }}
         onClose={handleCloseGallery}
-        onSelectGalleryPhoto={handleSelectGalleryPhoto}
+        onSelectPhoto={handleSelectGalleryPhoto}
       />
     </>
   );
