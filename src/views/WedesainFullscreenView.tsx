@@ -3,6 +3,7 @@ import html2canvas from 'html2canvas';
 import {
   buildWedesainDownloadUrl,
   buildWedesainViewUrl,
+  extractWedesainStoragePath,
   getRememberedWedesainBlobUrl,
   normalizeCropValue,
   normalizeExportDefaults,
@@ -926,7 +927,14 @@ export const WedesainFullscreenView: React.FC<WedesainFullscreenViewProps> = ({
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
-      const st = stateRef.current;
+      const rawSt = stateRef.current;
+      const st: EditorState = {
+        ...rawSt,
+        foto: extractWedesainStoragePath(rawSt.foto) || rawSt.foto,
+        foto2: extractWedesainStoragePath(rawSt.foto2) || rawSt.foto2,
+        foto3: extractWedesainStoragePath(rawSt.foto3) || rawSt.foto3,
+        logo: extractWedesainStoragePath(rawSt.logo) || rawSt.logo,
+      };
       const name = (projectNameRef.current || 'Proyek WEBERITA').trim() || 'Proyek WEBERITA';
       const exp = exportOptsRef.current;
       let pid = projectIdRef.current;
@@ -1772,13 +1780,19 @@ export const WedesainFullscreenView: React.FC<WedesainFullscreenViewProps> = ({
           slot,
         });
 
-        const storedUrl = uploaded.url || normalizeWedesainAssetUrl(uploaded.file_path);
-        rememberWedesainMediaBlob(storedUrl, file);
+        const storedPath =
+          extractWedesainStoragePath(uploaded.file_path || uploaded.url) ||
+          uploaded.url ||
+          normalizeWedesainAssetUrl(uploaded.file_path);
+        rememberWedesainMediaBlob(storedPath, file);
+        if (uploaded.url && uploaded.url !== storedPath) {
+          rememberWedesainMediaBlob(uploaded.url, file);
+        }
 
         updateState(
           (prev) => ({
             ...prev,
-            [slot]: storedUrl,
+            [slot]: storedPath,
             ...(slot === 'foto' ? { show: { ...prev.show, foto: 1 } } : {}),
             crops:
               slot === 'logo'
@@ -1837,12 +1851,14 @@ export const WedesainFullscreenView: React.FC<WedesainFullscreenViewProps> = ({
 
   const applySavedMediaToSlot = useCallback(
     (item: WedesainMediaItem, slot: SlotKey) => {
-      const url = normalizeWedesainAssetUrl(item.url || item.file_path);
-      if (!url) return;
+      const storedPath =
+        extractWedesainStoragePath(item.file_path || item.url) ||
+        normalizeWedesainAssetUrl(item.url || item.file_path);
+      if (!storedPath) return;
       updateState(
         (prev) => ({
           ...prev,
-          [slot]: url,
+          [slot]: storedPath,
           ...(slot === 'foto' ? { show: { ...prev.show, foto: 1 } } : {}),
         }),
         { commitNow: true }

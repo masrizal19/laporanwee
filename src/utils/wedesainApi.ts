@@ -6,14 +6,42 @@ import {
 } from './apiCache';
 import { getActiveToken } from './fotoweApi';
 
-export const WEDESAIN_INDEX_ORIGIN = 'https://api-laporanwe.mkverse.my.id';
-export const WEDESAIN_API_BASE = 'https://api-laporanwe.mkverse.my.id/api/wedesain';
-export const WEDESAIN_INDEX_URL = 'https://api-laporanwe.mkverse.my.id/api/wedesain/index.php';
+const DEFAULT_WEDESAIN_API_BASE = 'https://api-laporanwe.mkverse.my.id/api/wedesain';
+
+function resolveEnvApiUrlWedesain(): string {
+  const viteUrl =
+    typeof import.meta !== 'undefined' && (import.meta as any).env
+      ? (import.meta as any).env.VITE_API_URL_WEDESAIN
+      : '';
+  const procUrl =
+    typeof process !== 'undefined' && process.env
+      ? process.env.API_URL_WEDESAIN || process.env.VITE_API_URL_WEDESAIN
+      : '';
+  const raw = String(viteUrl || procUrl || DEFAULT_WEDESAIN_API_BASE).trim();
+  const normalized = raw
+    .replace(/^http:\/\/api-laporanwe\.mkverse\.my\.id/i, 'https://api-laporanwe.mkverse.my.id')
+    .replace(/\/+$/, '');
+  return normalized || DEFAULT_WEDESAIN_API_BASE;
+}
+
+function extractOrigin(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return 'https://api-laporanwe.mkverse.my.id';
+  }
+}
+
+export const API_URL_WEDESAIN = resolveEnvApiUrlWedesain();
+export const WEDESAIN_API_BASE = API_URL_WEDESAIN;
+export const WEDESAIN_INDEX_ORIGIN = extractOrigin(API_URL_WEDESAIN);
+export const WEDESAIN_INDEX_URL = `${API_URL_WEDESAIN}/index.php`;
 export const WEDESAIN_PUBLIC_URL = 'https://laporanwe.mkverse.my.id/Aplikasi/wedesain';
 
 export const DEFAULT_WEDESAIN_ENDPOINTS = {
   index: 'index.php',
   sessionCheck: 'session_check.php',
+  get: 'get.php',
   projectCreate: 'project_create.php',
   projectList: 'project_list.php',
   projectLoad: 'project_load.php',
@@ -37,6 +65,7 @@ export const DEFAULT_WEDESAIN_ENDPOINTS = {
 export const WEDESAIN_ENDPOINTS = {
   index: `${WEDESAIN_API_BASE}/index.php`,
   sessionCheck: `${WEDESAIN_API_BASE}/session_check.php`,
+  get: `${WEDESAIN_API_BASE}/get.php`,
   projectCreate: `${WEDESAIN_API_BASE}/project_create.php`,
   projectList: `${WEDESAIN_API_BASE}/project_list.php`,
   projectLoad: `${WEDESAIN_API_BASE}/project_load.php`,
@@ -240,6 +269,10 @@ export function setWedesainCsrfToken(token?: string | null): string {
   return clean;
 }
 
+function getActiveWedesainOrigin(): string {
+  return extractOrigin(runtimeApiBase || WEDESAIN_API_BASE);
+}
+
 export function normalizeWedesainAssetUrl(raw?: string | null): string {
   if (!raw || typeof raw !== 'string') return '';
   const trimmed = raw.trim();
@@ -253,14 +286,32 @@ export function normalizeWedesainAssetUrl(raw?: string | null): string {
   if (trimmed.startsWith('//')) {
     return `https:${trimmed}`;
   }
+  const activeOrigin = getActiveWedesainOrigin();
   if (trimmed.startsWith('/')) {
-    return `${WEDESAIN_INDEX_ORIGIN}${trimmed}`;
+    return `${activeOrigin}${trimmed}`;
   }
   const clean = trimmed.replace(/^\.\//, '');
-  if (clean.startsWith('api/wedesain/')) {
-    return `${WEDESAIN_INDEX_ORIGIN}/${clean}`;
+  if (clean.startsWith('uploads/') || clean.startsWith('api/wedesain/')) {
+    return `${activeOrigin}/${clean}`;
   }
   return `${runtimeApiBase.replace(/\/+$/, '')}/${clean}`;
+}
+
+/**
+ * Extracts canonical server storage path (e.g. /uploads/wedesain/file.jpg) for database persistence
+ * so project_save.php / project_create.php stores lightweight file paths instead of base64.
+ */
+export function extractWedesainStoragePath(raw?: string | null): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('blob:')) return '';
+  if (trimmed.startsWith('/uploads/wedesain/')) return trimmed;
+  if (trimmed.startsWith('uploads/wedesain/')) return `/${trimmed}`;
+  const uploadsMatch = trimmed.match(/(\/uploads\/wedesain\/[^\s?#]+)/i);
+  if (uploadsMatch && uploadsMatch[1]) {
+    return uploadsMatch[1];
+  }
+  return trimmed;
 }
 
 export function rememberWedesainMediaBlob(remoteUrl: string, blobOrFile: Blob): string {
@@ -484,7 +535,7 @@ function resolveEndpointUrl(keyOrPath: string): string {
     return candidate;
   }
   if (candidate.startsWith('/')) {
-    return `${WEDESAIN_INDEX_ORIGIN}${candidate}`;
+    return `${getActiveWedesainOrigin()}${candidate}`;
   }
 
   const cleanFile = candidate.replace(/^\/+/, '').replace(/^api\/wedesain\//i, '');
@@ -789,11 +840,27 @@ export const wedesainApi = {
     });
   },
 
-  async loadProject(projectId: string | number) {
-    return executeWedesainRequest<WedesainProjectSummary>('project_load.php', {
+  async getProject(projectIdOrSlug: string | number, isSlug = false) {
+    return executeWedesainRequest<WedesainProjectSummary>('get.php', {
       method: 'GET',
-      query: { id: projectId, project_id: projectId },
+      query: isSlug
+        ? { slug: projectIdOrSlug }
+        : { id: projectIdOrSlug, project_id: projectIdOrSlug },
     });
+  },
+
+  async loadProject(projectId: string | number) {
+    try {
+      return await executeWedesainRequest<WedesainProjectSummary>('project_load.php', {
+        method: 'GET',
+        query: { id: projectId, project_id: projectId },
+      });
+    } catch {
+      return executeWedesainRequest<WedesainProjectSummary>('get.php', {
+        method: 'GET',
+        query: { id: projectId, project_id: projectId },
+      });
+    }
   },
 
   async saveProject(payload: {
@@ -957,14 +1024,28 @@ export const wedesainApi = {
 
     const raw = res?.media ?? res?.file ?? res?.data?.media ?? res?.data?.file ?? res?.data ?? res;
     const rawPath =
+      raw?.file_path ??
+      raw?.path ??
+      raw?.url ??
+      raw?.file_url ??
+      raw?.src ??
+      res?.file_path ??
+      res?.path ??
+      res?.url ??
+      '';
+    const rawUrl =
       raw?.url ?? raw?.file_url ?? raw?.file_path ?? raw?.path ?? raw?.src ?? res?.url ?? res?.file_path ?? '';
-    const url = normalizeWedesainAssetUrl(rawPath);
+    const storagePath = extractWedesainStoragePath(rawPath || rawUrl);
+    const url = normalizeWedesainAssetUrl(rawUrl || storagePath);
     if (!url) {
       throw new Error('Server tidak mengembalikan URL/path media.');
     }
 
     rememberWedesainMediaBlob(url, file);
-    if (rawPath && rawPath !== url) {
+    if (storagePath && storagePath !== url) {
+      rememberWedesainMediaBlob(storagePath, file);
+    }
+    if (rawPath && rawPath !== url && rawPath !== storagePath) {
       rememberWedesainMediaBlob(rawPath, file);
     }
 
@@ -972,7 +1053,7 @@ export const wedesainApi = {
       ...raw,
       id: raw?.id ?? raw?.media_id ?? Date.now(),
       url,
-      file_path: raw?.file_path ?? raw?.path ?? rawPath,
+      file_path: storagePath || rawPath || url,
       original_name: raw?.original_name ?? raw?.filename ?? file.name,
       kind: raw?.kind ?? options?.kind ?? 'foto',
     };
