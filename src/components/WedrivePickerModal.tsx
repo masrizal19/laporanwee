@@ -6,6 +6,7 @@ import {
   WEDRIVE_INDEX_ORIGIN,
   WEDRIVE_INDEX_URL,
 } from '../utils/wedriveApi';
+import { fotoweApi } from '../utils/fotoweApi';
 
 export const WEDRIVE_PICKER_URL = `${WEDRIVE_INDEX_URL}?pick=fotowe`;
 export const WEDRIVE_SELECTED_PHOTO_KEY = 'wedrive_selected_photo';
@@ -14,6 +15,8 @@ export interface WedriveSelectedPhoto {
   url: string;
   cors_url?: string | null;
   thumb_url?: string | null;
+  wedrive_file_id?: string | number | null;
+  path?: string | null;
   title: string;
   file_size?: number;
   mime_type?: string;
@@ -141,10 +144,24 @@ function extractWedrivePhotoPayload(rawData: unknown): WedriveSelectedPhoto | nu
       ? String(candidate.mime_type ?? data.mime_type)
       : undefined;
 
+  const wedriveFileId =
+    candidate.wedrive_file_id ??
+    candidate.file_id ??
+    candidate.id ??
+    data.wedrive_file_id ??
+    data.file_id ??
+    null;
+  const assetPath =
+    typeof (candidate.path ?? candidate.file_path ?? candidate.storage_path ?? data.path) === 'string'
+      ? String(candidate.path ?? candidate.file_path ?? candidate.storage_path ?? data.path).trim()
+      : null;
+
   return {
     url,
     cors_url: corsUrl,
     thumb_url: thumbUrl,
+    wedrive_file_id: wedriveFileId,
+    path: assetPath,
     title,
     file_size: fileSize,
     mime_type: mimeType,
@@ -164,6 +181,7 @@ export const WedrivePickerModal: React.FC<WedrivePickerModalProps> = ({
   const [inserting, setInserting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const processingSelectionRef = useRef(false);
+  const wedriveBridgeListRef = useRef<any[]>([]);
 
   const pushAuth = useCallback(() => {
     const session = syncWedriveSession({
@@ -174,6 +192,26 @@ export const WedrivePickerModal: React.FC<WedrivePickerModalProps> = ({
     postWedriveAuthToFrame(iframeRef.current?.contentWindow, session);
   }, [currentUser?.id, currentUser?.email, currentUser?.name]);
 
+  const enrichFromWedriveBridge = useCallback((photo: WedriveSelectedPhoto): WedriveSelectedPhoto => {
+    if (photo.wedrive_file_id && photo.path) return photo;
+    const list = wedriveBridgeListRef.current;
+    if (!list.length) return photo;
+    const cleanUrl = (photo.url || '').trim();
+    const cleanTitle = (photo.title || '').trim().toLowerCase();
+    const matched = list.find((item) => {
+      if (!item || typeof item !== 'object') return false;
+      const itemUrl = String(item.url ?? item.file_url ?? item.download_url ?? '').trim();
+      const itemName = String(item.name ?? item.original_name ?? item.title ?? '').trim().toLowerCase();
+      return (cleanUrl && itemUrl && itemUrl === cleanUrl) || (cleanTitle && itemName && itemName === cleanTitle);
+    });
+    if (!matched) return photo;
+    return {
+      ...photo,
+      wedrive_file_id: photo.wedrive_file_id ?? matched.wedrive_file_id ?? matched.file_id ?? matched.id ?? null,
+      path: photo.path ?? matched.path ?? matched.file_path ?? null,
+    };
+  }, []);
+
   const handlePhotoPicked = useCallback(
     async (photo: WedriveSelectedPhoto) => {
       if (processingSelectionRef.current) return;
@@ -181,7 +219,7 @@ export const WedrivePickerModal: React.FC<WedrivePickerModalProps> = ({
       setErrorMessage(null);
       setInserting(true);
       try {
-        await onSelectPhoto(photo);
+        await onSelectPhoto(enrichFromWedriveBridge(photo));
       } catch (err: any) {
         setErrorMessage(err?.message || 'Gagal memuat foto dari WEDRIVE ke kanvas.');
       } finally {
@@ -189,7 +227,7 @@ export const WedrivePickerModal: React.FC<WedrivePickerModalProps> = ({
         processingSelectionRef.current = false;
       }
     },
-    [onSelectPhoto]
+    [onSelectPhoto, enrichFromWedriveBridge]
   );
 
   const consumeLocalStorageSelection = useCallback(() => {
@@ -221,6 +259,22 @@ export const WedrivePickerModal: React.FC<WedrivePickerModalProps> = ({
     }
 
     pushAuth();
+
+    let cancelled = false;
+    fotoweApi
+      .listWedrivePhotos({
+        id: currentUser?.id ? Number(currentUser.id) : undefined,
+        email: currentUser?.email,
+        name: currentUser?.name,
+      })
+      .then((items) => {
+        if (!cancelled && Array.isArray(items)) {
+          wedriveBridgeListRef.current = items;
+        }
+      })
+      .catch(() => {
+        // Iframe picker continues working even if bridge listing is unavailable
+      });
 
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== WEDRIVE_INDEX_ORIGIN && event.origin !== window.location.origin) {
@@ -284,13 +338,14 @@ export const WedrivePickerModal: React.FC<WedrivePickerModalProps> = ({
     window.addEventListener('keydown', onKeyDown);
 
     return () => {
+      cancelled = true;
       window.clearInterval(pollId);
       window.removeEventListener('message', onMessage);
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('focus', onWindowFocus);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [isOpen, pushAuth, onClose, handlePhotoPicked, consumeLocalStorageSelection]);
+  }, [isOpen, pushAuth, onClose, handlePhotoPicked, consumeLocalStorageSelection, currentUser?.id, currentUser?.email, currentUser?.name]);
 
   if (!isOpen) return null;
 
