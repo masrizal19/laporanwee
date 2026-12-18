@@ -156,6 +156,7 @@ export interface FotoweProjectSummary {
   photos: number;
   photo_count?: number;
   thumbnail_url?: string | null;
+  raw_thumbnail_url?: string | null;
   preview_url?: string | null;
   fallback_preview_url?: string | null;
   artboards?: FotoweArtboardPayload[];
@@ -895,8 +896,12 @@ function normalizeArtboardsPayload(
   rawArtboards: any[],
   fallbackPaper: string,
   assetsList: FotoweAssetEntry[] = [],
-  imagesList: any[] = []
+  imagesList: any[] = [],
+  projectThumbnailUrl: string | null = null
 ): FotoweArtboardPayload[] {
+  const cleanProjectThumb = unwrapFotoweOriginalUrl(projectThumbnailUrl) || normalizeAssetUrl(projectThumbnailUrl);
+  let globalFilledSeq = 0;
+
   return rawArtboards.map((b: any, abIdx: number) => {
     const abId = String(b?.id || `ab_${abIdx + 1}`);
     const rawSlots = extractSlotsCollection(b?.slots) || [];
@@ -910,15 +915,40 @@ function normalizeArtboardsPayload(
       thumbnail_url: normalizeAssetUrl(b?.thumbnail_url ?? null),
       slots: rawSlots.map((q: any, slotIdx: number) => {
         const sIdx = typeof q?.slot_index === 'number' ? q.slot_index : Number(q?.slot_index ?? slotIdx);
-        const imAsset =
-          typeof q?.im === 'number' && q.im >= 0 && imagesList[q.im] ? imagesList[q.im] : null;
+        const imIdx = typeof q?.im === 'number' && q.im >= 0 ? q.im : null;
+        const imAsset = imIdx !== null && imagesList[imIdx] ? imagesList[imIdx] : null;
+        const directSlotUrl = extractSlotUrl(q);
+        const hasIntentToFill =
+          q?.status !== 'empty' &&
+          Boolean(
+            q?.status === 'filled' ||
+              imIdx !== null ||
+              q?.photo_id ||
+              q?.wedrive_file_id ||
+              q?.path ||
+              q?.name ||
+              directSlotUrl
+          );
+
+        const seqIdx = hasIntentToFill ? globalFilledSeq++ : -1;
+        const positionalAsset = hasIntentToFill
+          ? (imIdx !== null ? assetsList[imIdx] : null) ||
+            (seqIdx >= 0 ? assetsList[seqIdx] : null) ||
+            assetsList[sIdx] ||
+            assetsList[slotIdx] ||
+            null
+          : null;
+
         const matchedAsset =
           assetsList.find(
             (a) =>
               (a.artboard_id && a.artboard_id === abId && a.slot_index === sIdx) ||
               (q?.wedrive_file_id && a.wedrive_file_id && String(a.wedrive_file_id) === String(q.wedrive_file_id)) ||
               (q?.photo_id && a.photo_id && Number(a.photo_id) === Number(q.photo_id))
-          ) || imAsset || null;
+          ) ||
+          imAsset ||
+          positionalAsset ||
+          null;
 
         const mirrorUrl =
           unwrapFotoweOriginalUrl(q?.mirror_url ?? matchedAsset?.mirror_url ?? null) || null;
@@ -932,7 +962,12 @@ function normalizeArtboardsPayload(
               q?.url ??
               null
           ) || null;
-        const resolvedUrl = mirrorUrl || extractSlotUrl(q, matchedAsset) || sourceUrl;
+        // Fallback berurutan: slot.url -> data.assets[i].url -> project.thumbnail_url
+        const resolvedUrl =
+          mirrorUrl ||
+          extractSlotUrl(q, matchedAsset) ||
+          sourceUrl ||
+          (hasIntentToFill ? cleanProjectThumb : null);
         const resolvedPhotoId =
           q?.photo_id != null && Number(q.photo_id) > 0
             ? Number(q.photo_id)
@@ -960,7 +995,7 @@ function normalizeArtboardsPayload(
           buildFotowePreviewUrl(previewFallbackBase || explicitPreview, 320, 62) ?? explicitPreview;
         const isFilled =
           q?.status === 'filled'
-            ? Boolean(resolvedPhotoId || resolvedWedriveId || resolvedUrl || resolvedPath)
+            ? Boolean(resolvedPhotoId || resolvedWedriveId || resolvedUrl || resolvedPath || hasIntentToFill)
             : Boolean((resolvedPhotoId || resolvedWedriveId || resolvedUrl || resolvedPath) && q?.status !== 'empty');
 
         const rawZ = q?.z ?? q?.zoom ?? q?.scale;
@@ -1261,6 +1296,90 @@ function extractAllDataProjects(json: any): any[] {
   });
 }
 
+function reattachRelationalProjectDetail(candidate: any, json: any): any {
+  if (!candidate || typeof candidate !== 'object' || !json || typeof json !== 'object') {
+    return candidate;
+  }
+
+  const topArtboards =
+    extractCollectionAsArray(json?.artboards) ??
+    extractCollectionAsArray(json?.data?.artboards) ??
+    extractCollectionAsArray(json?.project?.artboards) ??
+    extractCollectionAsArray(json?.tables?.artboards) ??
+    [];
+  const topSlots =
+    extractCollectionAsArray(json?.slots) ??
+    extractCollectionAsArray(json?.data?.slots) ??
+    extractCollectionAsArray(json?.project?.slots) ??
+    extractCollectionAsArray(json?.tables?.slots) ??
+    [];
+  const topPhotos =
+    extractCollectionAsArray(json?.photos) ??
+    extractCollectionAsArray(json?.data?.photos) ??
+    extractCollectionAsArray(json?.project?.photos) ??
+    extractCollectionAsArray(json?.tables?.photos) ??
+    [];
+
+  if (!topArtboards.length && !topSlots.length) {
+    return candidate;
+  }
+
+  const photosById = new Map<string, any>();
+  topPhotos.forEach((ph) => {
+    const pid = cleanMetaString(ph?.id ?? ph?.photo_id);
+    if (pid) photosById.set(pid, ph);
+  });
+
+  const slotsByArtboardId = new Map<string, any[]>();
+  topSlots.forEach((sl) => {
+    const aid = cleanMetaString(sl?.artboard_id);
+    if (!aid) return;
+    const ph = photosById.get(cleanMetaString(sl?.photo_id));
+    const enrichedSlot = ph
+      ? {
+          ...sl,
+          full_url: sl.full_url ?? ph.full_url ?? ph.url ?? ph.file_url ?? null,
+          photo_url: sl.photo_url ?? ph.photo_url ?? ph.url ?? ph.file_url ?? null,
+          cors_url: sl.cors_url ?? ph.cors_url ?? null,
+          thumb_url: sl.thumb_url ?? ph.thumb_url ?? null,
+          name: sl.name || ph.original_name || ph.name || '',
+        }
+      : sl;
+    const list = slotsByArtboardId.get(aid) || [];
+    list.push(enrichedSlot);
+    slotsByArtboardId.set(aid, list);
+  });
+
+  const candidateId = cleanMetaString(candidate?.id ?? candidate?.project_id);
+  const existingAbs = extractArtboardsArray(candidate, json);
+  const sourceAbs =
+    existingAbs.length >= topArtboards.length && existingAbs.length > 0
+      ? existingAbs
+      : topArtboards.filter((ab) => {
+          const abPid = cleanMetaString(ab?.project_id);
+          return !abPid || !candidateId || abPid === candidateId;
+        });
+
+  if (!sourceAbs.length) {
+    return candidate;
+  }
+
+  const enrichedArtboards = sourceAbs.map((ab: any) => {
+    const aid = cleanMetaString(ab?.id ?? ab?.artboard_id);
+    const abSlots = extractSlotsCollection(ab?.slots);
+    if (abSlots && abSlots.length > 0) {
+      return ab;
+    }
+    const attachedSlots = (aid && slotsByArtboardId.get(aid)) || [];
+    return attachedSlots.length > 0 ? { ...ab, slots: attachedSlots } : ab;
+  });
+
+  return {
+    ...candidate,
+    artboards: enrichedArtboards,
+  };
+}
+
 function normalizeProjectSummary(
   raw: any,
   envelope?: any,
@@ -1323,11 +1442,31 @@ function normalizeProjectSummary(
   const fallbackPaper = paperSize && ['2R', '3R', '4R', '5R', '6R', '8R', 'A4'].includes(paperSize.toUpperCase())
     ? paperSize.toUpperCase()
     : '4R';
+  const rawProjectThumb = unwrapFotoweOriginalUrl(
+    raw?.thumbnail_url ??
+      raw?.preview_url ??
+      raw?.thumbnail ??
+      raw?.thumbnail_data ??
+      envelope?.thumbnail_url ??
+      envelope?.project?.thumbnail_url ??
+      envelope?.data?.thumbnail_url ??
+      null
+  ) || normalizeAssetUrl(
+    raw?.thumbnail_url ??
+      raw?.preview_url ??
+      raw?.thumbnail ??
+      raw?.thumbnail_data ??
+      envelope?.thumbnail_url ??
+      envelope?.project?.thumbnail_url ??
+      envelope?.data?.thumbnail_url ??
+      null
+  );
   const normalizedArtboards = normalizeArtboardsPayload(
     artboardsArr,
     fallbackPaper,
     assetsList,
-    rawImagesArr
+    rawImagesArr,
+    rawProjectThumb
   );
   const rebuiltImages = buildImagesFromArtboardsAndAssets(normalizedArtboards, assetsList);
 
@@ -1380,6 +1519,7 @@ function normalizeProjectSummary(
       if (!rawThumb) return null;
       return buildFotowePreviewUrl(rawThumb, 320, 62) ?? rawThumb;
     })(),
+    raw_thumbnail_url: rawProjectThumb,
     preview_url: (() => {
       const rawPrev = normalizeAssetUrl(
         raw?.preview_url ?? raw?.thumbnail_url ?? raw?.thumbnail ?? fallbackPreviewUrl ?? null
@@ -1429,7 +1569,13 @@ function normalizeProjectDetail(
   const artboards: FotoweArtboardPayload[] =
     summary.artboards && summary.artboards.length > 0
       ? summary.artboards
-      : normalizeArtboardsPayload(rawArtboards, fallbackPaper, assetsList, rawImagesArr);
+      : normalizeArtboardsPayload(
+          rawArtboards,
+          fallbackPaper,
+          assetsList,
+          rawImagesArr,
+          summary.raw_thumbnail_url ?? summary.thumbnail_url ?? null
+        );
 
   const rebuiltImages = buildImagesFromArtboardsAndAssets(artboards, assetsList);
   const permissions =
@@ -1581,6 +1727,7 @@ export interface FotoweSaveProjectPayload {
   isOwner?: boolean;
   owner_user_id?: number;
   owner_email?: string;
+  initialServerPhotoCount?: number;
 }
 
 export interface FotoweBatchSaveResult {
@@ -1701,6 +1848,7 @@ export const fotoweApi = {
     try {
       const { json } = await fetchJsonWithFallback(
         [
+          `${FOTOWE_API_BASE}/projects/load.php?id=${encodedId}`,
           `${FOTOWE_API_BASE}/projects/load.php?id=${encodedId}&scope=workspace`,
           `${FOTOWE_API_BASE}/projects/load.php?id=${encodedId}${identityQuery}&scope=workspace`,
           `${FOTOWE_API_BASE}/load.php?id=${encodedId}&scope=workspace`,
@@ -1732,7 +1880,34 @@ export const fotoweApi = {
         throw new Error('Detail project tidak ditemukan di server.');
       }
 
-      return normalizeProjectDetail(candidate, json, userOverride);
+      const reattached = reattachRelationalProjectDetail(candidate, json);
+      const normalized = normalizeProjectDetail(reattached, json, userOverride);
+
+      // Jika load.php belum mengembalikan array artboards lengkap namun all_data.php punya artboards project tsb, gabungkan secara aman
+      if (normalized.artboards.length === 0) {
+        const cachedRaw = cachedAllDataProjects.get(String(projectId));
+        if (cachedRaw && extractArtboardsArray(cachedRaw).length > 0) {
+          const cachedDetail = normalizeProjectDetail(cachedRaw, undefined, userOverride);
+          if (cachedDetail.artboards.length > 0) {
+            return {
+              ...cachedDetail,
+              ...normalized,
+              artboards: cachedDetail.artboards,
+              n: cachedDetail.artboards.length,
+              images:
+                normalized.images && normalized.images.length > 0
+                  ? normalized.images
+                  : cachedDetail.images,
+              assets:
+                normalized.assets && normalized.assets.length > 0
+                  ? normalized.assets
+                  : cachedDetail.assets,
+            };
+          }
+        }
+      }
+
+      return normalized;
     } catch (err: any) {
       // Jika load.php gagal namun all_data.php sudah menyediakan data project lengkap, pakai sebagai fallback aman
       const cachedRaw = cachedAllDataProjects.get(String(projectId));
@@ -1748,7 +1923,7 @@ export const fotoweApi = {
     userOverride?: Partial<FotoweCurrentUser> | null
   ): Promise<FotoweProjectSummary> {
     const user = getCurrentFotoweUser(userOverride);
-    const { isRemotePersisted, isOwner, pages: _ignoredPages, thumbnail: _ignoredThumb, thumbnail_data: _ignoredThumbData, ...restPayload } = payload;
+    const { isRemotePersisted, isOwner, initialServerPhotoCount, pages: _ignoredPages, thumbnail: _ignoredThumb, thumbnail_data: _ignoredThumbData, ...restPayload } = payload;
     const normalizedColorMode: FotoweColorMode =
       normalizeColorModeValue(payload.colorMode ?? payload.color_mode ?? payload.color) || 'rgb';
     const fullArtboards = Array.isArray(payload.artboards) ? payload.artboards : [];
@@ -1769,6 +1944,16 @@ export const fotoweApi = {
     const rebuiltImages = buildImagesFromArtboardsAndAssets(fullArtboards, []);
     const { count: filledSlotCount } = countFilledSlotsInArtboards(fullArtboards);
     const computedPhotoCount = Math.max(filledSlotCount, rebuiltImages.length);
+    const cachedRawForGuard = safeWireId ? cachedAllDataProjects.get(String(safeWireId)) : null;
+    const expectedServerPhotoCount = Math.max(
+      Number(initialServerPhotoCount ?? 0) || 0,
+      Number(cachedRawForGuard?.photo_count ?? cachedRawForGuard?.photos ?? 0) || 0
+    );
+    if (isRemotePersisted && expectedServerPhotoCount > 0 && computedPhotoCount === 0) {
+      throw new Error(
+        'Penyimpanan diblokir: semua slot kosong sementara project di server memiliki foto.'
+      );
+    }
 
     const canvasJsonPayload: FotoweCanvasJsonPayload = {
       paperSize,
