@@ -24,6 +24,8 @@ import {
   FotoweSaveProjectPayload,
   FotoweSlotPayload,
   UploadedFotowePhoto,
+  saveLocalProjectBackup,
+  deleteLocalProjectBackup,
 } from '../utils/fotoweApi';
 import { WedrivePickerModal, WedriveSelectedPhoto } from '../components/WedrivePickerModal';
 import { syncWedriveSession } from '../utils/wedriveApi';
@@ -356,6 +358,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     let trailingSaveRequested = false;
     // Unsaved projects edited during this session (for sequential Save All)
     const dirtyProjects = new Map<string, ProjectData>();
+    const localBackupProjects = new Set<string>();
     let isBatchSaving = false;
 
     function isEditorHash(hash = window.location.hash): boolean {
@@ -448,6 +451,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         ab.t = st.t;
         ab.s = st.s;
         ab.a = st.a;
+        ab.slots = slots;
       }
     }
     function canModify(): boolean {
@@ -894,7 +898,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       ($('pr') as HTMLButtonElement).disabled = disOut;
       ($('dla') as HTMLButtonElement).disabled = !proj.artboards.some((b) =>
         b.slots.some(
-          (x) => !!(x && (x.img || x.status === 'filled' || x.photoUrl || x.imageUrl || x.src || x.photoId))
+          (x) => !!(x && (x.img || x.status === 'filled' || x.photoUrl || x.imageUrl || x.src || x.dataUrl || x.photoId || x.wedriveFileId))
         )
       );
       const ct = `${('0' + f).slice(-2)} / ${('0' + L.n).slice(-2)}`;
@@ -1339,20 +1343,67 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       return Math.round(P[t].w * k) * Math.round(P[t].h * k) > 12e7;
     }
 
-    async function rend(a: Artboard): Promise<Uint8Array> {
+    async function resolveCorsSafeArtboardForExport(a: Artboard): Promise<Artboard> {
       const abIdx = proj ? proj.artboards.indexOf(a) : -1;
       if (proj && abIdx >= 0) {
         const needsHydrate = a.slots.some(
           (s) =>
             s &&
             !s.img &&
-            Boolean(s.status === 'filled' || s.photoUrl || s.imageUrl || s.src || s.photoId)
+            Boolean(s.status === 'filled' || s.photoUrl || s.imageUrl || s.src || s.dataUrl || s.photoId)
         );
         if (needsHydrate) {
           await ensureArtboardSlotsLoaded(proj, abIdx, { renderIfActive: false });
         }
       }
-      const p = P[a.t];
+
+      const clonedSlots: SlotState[] = await Promise.all(
+        a.slots.map(async (s) => {
+          if (!s || !s.img) return s;
+          const imgSrc = s.img.currentSrc || s.img.src || '';
+          const mayBeTainted =
+            isRemotePhotoUrl(imgSrc) &&
+            !s.img.crossOrigin &&
+            !s.blob;
+          if (!mayBeTainted) return s;
+
+          try {
+            const safeBlob = await fetchPhotoBlobCorsSafe({
+              corsUrl: s.corsUrl,
+              photoUrl: s.photoUrl || s.imageUrl || s.src || imgSrc,
+              photoId: s.photoId,
+            });
+            if (safeBlob) {
+              const safeMedia = await load(safeBlob, s.name || 'foto.jpg');
+              if (safeMedia) {
+                s.blob = safeBlob;
+                return { ...s, img: safeMedia.img, blob: safeBlob };
+              }
+            }
+            const cacheUrl = buildFotowePreviewUrl(
+              s.photoUrl || s.imageUrl || s.src || imgSrc,
+              2000,
+              95
+            );
+            if (cacheUrl) {
+              const corsImg = await loadImageFromRemoteUrl(cacheUrl, 'anonymous');
+              if (corsImg) {
+                return { ...s, img: corsImg };
+              }
+            }
+          } catch {
+            // Keep existing slot image if fallback fails
+          }
+          return s;
+        })
+      );
+
+      return { ...a, slots: clonedSlots };
+    }
+
+    async function rend(a: Artboard): Promise<Uint8Array> {
+      const exportAb = await resolveCorsSafeArtboardForExport(a);
+      const p = P[exportAb.t];
       const k = proj!.dpi / 25.4;
       const W = Math.round(p.w * k);
       const H = Math.round(p.h * k);
@@ -1362,7 +1413,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       o.height = H;
       const g = o.getContext('2d')!;
       const isGrayMode = proj!.colorMode === 'grayscale';
-      draw(g, k, false, W, H, 0, a, isGrayMode);
+      draw(g, k, false, W, H, 0, exportAb, isGrayMode);
       if (isGrayMode) {
         try {
           gray(g, W, H);
@@ -1372,26 +1423,34 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       }
       const ppm = Math.round(proj!.dpi / 0.0254);
       return new Promise((res, rej) => {
-        o.toBlob(async (bl) => {
-          if (!bl) return rej(new Error('blob'));
-          const u = new Uint8Array(await bl.arrayBuffer());
-          const c = new Uint8Array(13);
-          const v = new DataView(c.buffer);
-          c.set([112, 72, 89, 115], 0);
-          v.setUint32(4, ppm);
-          v.setUint32(8, ppm);
-          c[12] = 1;
-          const ck = new Uint8Array(21);
-          const dv = new DataView(ck.buffer);
-          dv.setUint32(0, 9);
-          ck.set(c, 4);
-          dv.setUint32(17, crc(c));
-          const full = new Uint8Array(u.length + 21);
-          full.set(u.subarray(0, 33), 0);
-          full.set(ck, 33);
-          full.set(u.subarray(33), 54);
-          res(full);
-        }, 'image/png');
+        try {
+          o.toBlob(async (bl) => {
+            try {
+              if (!bl) return rej(new Error('blob'));
+              const u = new Uint8Array(await bl.arrayBuffer());
+              const c = new Uint8Array(13);
+              const v = new DataView(c.buffer);
+              c.set([112, 72, 89, 115], 0);
+              v.setUint32(4, ppm);
+              v.setUint32(8, ppm);
+              c[12] = 1;
+              const ck = new Uint8Array(21);
+              const dv = new DataView(ck.buffer);
+              dv.setUint32(0, 9);
+              ck.set(c, 4);
+              dv.setUint32(17, crc(c));
+              const full = new Uint8Array(u.length + 21);
+              full.set(u.subarray(0, 33), 0);
+              full.set(ck, 33);
+              full.set(u.subarray(33), 54);
+              res(full);
+            } catch (innerErr) {
+              rej(innerErr instanceof Error ? innerErr : new Error('blob'));
+            }
+          }, 'image/png');
+        } catch (blobErr) {
+          rej(blobErr instanceof Error ? blobErr : new Error('tainted'));
+        }
       });
     }
 
@@ -1609,60 +1668,73 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     /* ---- Native Print Sheet (No Iframe) ---- */
     $('pr').onclick = async () => {
       if (!proj || !ab) return;
+      const dlBtn = $('dl') as HTMLButtonElement | null;
+      const prBtn = $('pr') as HTMLButtonElement | null;
+      const dlaBtn = $('dla') as HTMLButtonElement | null;
+      if (dlBtn) dlBtn.disabled = true;
+      if (prBtn) {
+        prBtn.disabled = true;
+        prBtn.textContent = 'Menyiapkan…';
+      }
+      if (dlaBtn) dlaBtn.disabled = true;
+
       toast('Menyiapkan cetak…');
       syncAb();
-      let d: Uint8Array;
       try {
-        d = await rend(ab);
+        const d = await rend(ab);
+        if (disposed) return;
+
+        if (activePrintCleanup) activePrintCleanup();
+
+        const p = P[ab.t];
+        const imgUrl = URL.createObjectURL(new Blob([d.buffer as ArrayBuffer], { type: 'image/png' }));
+
+        const pageStyle = document.createElement('style');
+        pageStyle.id = 'fotowe-print-page-css';
+        pageStyle.textContent = `@page{size:${p.w}mm ${p.h}mm;margin:0}`;
+        document.head.appendChild(pageStyle);
+
+        const portal = document.createElement('div');
+        portal.id = 'fotowe-print-portal';
+        const img = document.createElement('img');
+        img.src = imgUrl;
+        img.style.cssText = `display:block;width:${p.w}mm;height:${p.h}mm;margin:0;padding:0`;
+        portal.appendChild(img);
+        document.body.appendChild(portal);
+        document.body.classList.add('fotowe-printing');
+
+        const cleanupPrint = () => {
+          window.removeEventListener('afterprint', cleanupPrint);
+          document.body.classList.remove('fotowe-printing');
+          portal.remove();
+          pageStyle.remove();
+          URL.revokeObjectURL(imgUrl);
+          if (activePrintCleanup === cleanupPrint) activePrintCleanup = null;
+        };
+        activePrintCleanup = cleanupPrint;
+
+        const triggerPrint = () => {
+          if (disposed) {
+            cleanupPrint();
+            return;
+          }
+          window.addEventListener('afterprint', cleanupPrint, { once: true });
+          window.print();
+        };
+
+        if (img.complete) {
+          triggerPrint();
+        } else {
+          img.onload = triggerPrint;
+          img.onerror = cleanupPrint;
+        }
       } catch {
         toast('Export gagal.', 'err');
-        return;
-      }
-      if (disposed) return;
-
-      if (activePrintCleanup) activePrintCleanup();
-
-      const p = P[ab.t];
-      const imgUrl = URL.createObjectURL(new Blob([d.buffer as ArrayBuffer], { type: 'image/png' }));
-
-      const pageStyle = document.createElement('style');
-      pageStyle.id = 'fotowe-print-page-css';
-      pageStyle.textContent = `@page{size:${p.w}mm ${p.h}mm;margin:0}`;
-      document.head.appendChild(pageStyle);
-
-      const portal = document.createElement('div');
-      portal.id = 'fotowe-print-portal';
-      const img = document.createElement('img');
-      img.src = imgUrl;
-      img.style.cssText = `display:block;width:${p.w}mm;height:${p.h}mm;margin:0;padding:0`;
-      portal.appendChild(img);
-      document.body.appendChild(portal);
-      document.body.classList.add('fotowe-printing');
-
-      const cleanupPrint = () => {
-        window.removeEventListener('afterprint', cleanupPrint);
-        document.body.classList.remove('fotowe-printing');
-        portal.remove();
-        pageStyle.remove();
-        URL.revokeObjectURL(imgUrl);
-        if (activePrintCleanup === cleanupPrint) activePrintCleanup = null;
-      };
-      activePrintCleanup = cleanupPrint;
-
-      const triggerPrint = () => {
-        if (disposed) {
-          cleanupPrint();
-          return;
-        }
-        window.addEventListener('afterprint', cleanupPrint, { once: true });
-        window.print();
-      };
-
-      if (img.complete) {
-        triggerPrint();
-      } else {
-        img.onload = triggerPrint;
-        img.onerror = cleanupPrint;
+      } finally {
+        if (dlBtn) dlBtn.textContent = 'Download PNG';
+        if (prBtn) prBtn.textContent = 'Print';
+        if (dlaBtn) dlaBtn.textContent = 'Export All (ZIP)';
+        if (!disposed) ui();
       }
     };
 
@@ -2006,13 +2078,16 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       hasUnsavedChanges = !isClean;
       if (isClean) {
         dirtyProjects.delete(String(proj.id));
+        localBackupProjects.delete(String(proj.id));
       } else {
         dirtyProjects.set(String(proj.id), proj);
       }
       updateSaveAllButton();
       el.textContent =
         busy ||
-        (!proj.isRemotePersisted || savedSig === null
+        (localBackupProjects.has(String(proj.id)) && !isClean
+          ? 'Tersimpan lokal (cadangan offline)'
+          : !proj.isRemotePersisted || savedSig === null
           ? 'Belum tersimpan'
           : !hasUnsavedChanges
           ? 'Semua perubahan tersimpan'
@@ -2613,6 +2688,90 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         });
     }
 
+    function buildSavePayloadFromCurrentState(targetProj: ProjectData): FotoweSaveProjectPayload {
+      syncAb();
+      const {
+        artboards: artboardsPayload,
+        images: imagesPayload,
+        photoCount,
+      } = buildImagesAndArtboardsPayload(targetProj);
+      const activeAb = targetProj.artboards[targetProj.active] || targetProj.artboards[0];
+      const paperSize = activeAb?.t || '4R';
+      const activePaper = P[paperSize] || P['4R'];
+      const widthPx = Math.round((activePaper.w * targetProj.dpi) / 25.4);
+      const heightPx = Math.round((activePaper.h * targetProj.dpi) / 25.4);
+      const colorMode: FotoweColorMode = targetProj.colorMode === 'grayscale' ? 'grayscale' : 'rgb';
+      const selectedEditorsFromPerms = (targetProj.permissions || [])
+        .filter((p) => ['editor', 'admin', 'owner'].includes(String(p.permission || '').toLowerCase()) && p.user_email)
+        .map((p) => p.user_email.toLowerCase());
+      const selectedEditors =
+        selectedEditorsFromPerms.length > 0
+          ? selectedEditorsFromPerms
+          : (targetProj.sharedEditors || []).map((v) => String(v).trim().toLowerCase()).filter(Boolean);
+      const currentProjectId = getActiveProjectId(targetProj);
+      const cu = resolveCurrentUser();
+      const coverData = generateCoverThumbnail(targetProj);
+      const canvasJsonString = JSON.stringify({
+        paperSize,
+        dpi: targetProj.dpi,
+        colorMode,
+        color_mode: colorMode,
+        visibility: targetProj.visibility,
+        shared_editors: selectedEditors,
+        permissions: targetProj.permissions || [],
+        artboards: artboardsPayload,
+        images: imagesPayload,
+      });
+
+      return {
+        id: currentProjectId || 0,
+        project_id: currentProjectId || 0,
+        user_id: cu.id || targetProj.ownerUserId || 0,
+        email: cu.email || targetProj.ownerEmail || '',
+        owner_user_id: targetProj.ownerUserId || cu.id || 0,
+        owner_email: targetProj.ownerEmail || cu.email || '',
+        owner_name: targetProj.ownerName || cu.full_name || cu.name || '',
+        title: targetProj.name,
+        name: targetProj.name,
+        explicit_save: true,
+        W: widthPx,
+        H: heightPx,
+        dpi: targetProj.dpi,
+        unit: 'mm',
+        bg: '#ffffff',
+        visibility: targetProj.visibility,
+        shared_editors: selectedEditors,
+        pp: {
+          template: paperSize,
+          sizeIndex: activeAb?.s ?? 1,
+          photoSize: S[activeAb?.s ?? 1]?.l || '3 × 4 cm',
+          activeSlot: activeAb?.a ?? 0,
+          color: colorMode,
+          colorMode,
+          color_mode: colorMode,
+          paperSize,
+          dpi: targetProj.dpi,
+          visibility: targetProj.visibility,
+          shared_editors: selectedEditors,
+        },
+        color: colorMode,
+        colorMode,
+        color_mode: colorMode,
+        paper_size: paperSize,
+        paperSize,
+        artboard_count: artboardsPayload.length,
+        photo_count: photoCount,
+        canvas_json: canvasJsonString,
+        active: targetProj.active,
+        thumbnail_url: coverData || targetProj.thumbnailUrl || null,
+        artboards: artboardsPayload,
+        images: imagesPayload,
+        permissions: targetProj.permissions || [],
+        isRemotePersisted: targetProj.isRemotePersisted,
+        isOwner: targetProj.isOwner,
+      };
+    }
+
     function saveProject(manual: boolean, opts?: { suppressToast?: boolean }): Promise<boolean> {
       if (!proj || !canModify()) return Promise.resolve(false);
       // Guard against overwriting server project with 0 artboards or accidental empty slots
@@ -2644,17 +2803,21 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           setSaveBarLoading(true);
           status();
 
+          let builtPayload: FotoweSaveProjectPayload | null = null;
           try {
-            const payload = await buildSavePayload(targetProj);
+            builtPayload = await buildSavePayload(targetProj);
             // Capture signature AFTER uploads/compression settle so permanent URLs match cleanly
             const postUploadSig = sig();
-            const resSummary = await fotoweApi.saveProject(payload, resolveCurrentUser());
+            const resSummary = await fotoweApi.saveProject(builtPayload, resolveCurrentUser());
             applySavedProjectResult(targetProj, prevLocalId, resSummary);
             targetProj.serverPhotoCount = Math.max(
               countProjectPhotos(targetProj),
               targetProj.serverPhotoCount || 0
             );
-            syncProjectAssetsBridgeBackground(targetProj, payload.artboards);
+            localBackupProjects.delete(String(prevLocalId));
+            localBackupProjects.delete(String(targetProj.id));
+            deleteLocalProjectBackup(scopeIdentityRef.current, resSummary.id || prevLocalId).catch(() => {});
+            syncProjectAssetsBridgeBackground(targetProj, builtPayload.artboards);
             lastSucceeded = true;
 
             if (!disposed && proj && proj === targetProj) {
@@ -2671,15 +2834,28 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             }
           } catch (err: any) {
             lastSucceeded = false;
+            const backupPayload = builtPayload || buildSavePayloadFromCurrentState(targetProj);
+            const backedUp = await saveLocalProjectBackup(scopeIdentityRef.current, backupPayload).catch(
+              () => false
+            );
+            if (backedUp) {
+              localBackupProjects.add(String(targetProj.id));
+            }
             const errMsg = formatFotoweError(
               err,
-              'Gagal menyimpan project ke server. Periksa koneksi Anda lalu coba lagi.'
+              'Gagal menyimpan project ke server.'
             );
             if (!disposed) {
               busy = '';
               setSaveBarLoading(false);
               status();
-              toast(errMsg, 'err');
+              toast(
+                backedUp
+                  ? `${errMsg} Salinan cadangan disimpan di penyimpanan lokal browser (IndexedDB).`
+                  : errMsg,
+                'err',
+                { durationMs: 6500 }
+              );
             }
           }
         } while (trailingSaveRequested && !disposed && proj && proj === targetProj && canModify());
@@ -2687,7 +2863,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
       activeSavePromise = runSave().finally(() => {
         activeSavePromise = null;
-        setSaveBarLoading(false);
+        busy = '';
+        if (!disposed) {
+          setSaveBarLoading(false);
+          status();
+        }
       });
       return activeSavePromise.then(() => lastSucceeded);
     }
@@ -2723,16 +2903,20 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         for (const item of pendingList) {
           if (disposed) break;
           const prevLocalId = item.id;
+          let payloadForBackup: FotoweSaveProjectPayload | null = null;
           try {
-            const payload = await buildSavePayload(item);
+            payloadForBackup = await buildSavePayload(item);
             const postUploadSig = proj === item ? sig() : null;
-            const resSummary = await fotoweApi.saveProject(payload, resolveCurrentUser());
+            const resSummary = await fotoweApi.saveProject(payloadForBackup, resolveCurrentUser());
             applySavedProjectResult(item, prevLocalId, resSummary);
             item.serverPhotoCount = Math.max(
               countProjectPhotos(item),
               item.serverPhotoCount || 0
             );
-            syncProjectAssetsBridgeBackground(item, payload.artboards);
+            localBackupProjects.delete(String(prevLocalId));
+            localBackupProjects.delete(String(item.id));
+            deleteLocalProjectBackup(scopeIdentityRef.current, resSummary.id || prevLocalId).catch(() => {});
+            syncProjectAssetsBridgeBackground(item, payloadForBackup.artboards);
             if (proj === item && postUploadSig && sig() === postUploadSig) {
               savedSig = postUploadSig;
               hasUnsavedChanges = false;
@@ -2740,7 +2924,10 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             }
             savedCount++;
           } catch {
-            // Keep failed project in dirtyProjects so user can retry without losing changes
+            // Keep failed project in dirtyProjects & store IndexedDB backup so user never loses changes
+            const backupPayload = payloadForBackup || buildSavePayloadFromCurrentState(item);
+            await saveLocalProjectBackup(scopeIdentityRef.current, backupPayload).catch(() => false);
+            localBackupProjects.add(String(item.id));
           }
         }
 

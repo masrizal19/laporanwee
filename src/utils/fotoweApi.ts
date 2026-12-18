@@ -1780,8 +1780,8 @@ export const fotoweApi = {
     const identityQuery = `email=${encodeURIComponent(resolvedEmail)}&user_id=${encodeURIComponent(String(resolvedUserId || ''))}`;
     const encodedSaveId = encodeURIComponent(String(safeWireId || 0));
     const saveUrls = [
-      `${FOTOWE_API_BASE}/projects/access.php?op=save&id=${encodedSaveId}&${identityQuery}`,
       `${FOTOWE_API_BASE}/projects/save.php?${identityQuery}`,
+      `${FOTOWE_API_BASE}/projects/access.php?op=save&id=${encodedSaveId}&${identityQuery}`,
       ...(safeWireId && safeWireId !== 0
         ? [
             `${FOTOWE_API_BASE}/projects/update.php?${identityQuery}`,
@@ -1811,8 +1811,8 @@ export const fotoweApi = {
       });
       const updated = await fetchJsonWithFallback(
         [
-          `${FOTOWE_API_BASE}/projects/access.php?op=save&id=${encodeURIComponent(String(targetId))}&${identityQuery}`,
           `${FOTOWE_API_BASE}/projects/save.php?${identityQuery}`,
+          `${FOTOWE_API_BASE}/projects/access.php?op=save&id=${encodeURIComponent(String(targetId))}&${identityQuery}`,
           `${FOTOWE_API_BASE}/update.php?${identityQuery}`,
           `${FOTOWE_API_BASE}/projects/update.php?${identityQuery}`,
         ],
@@ -2316,17 +2316,33 @@ export async function fetchPhotoBlobCorsSafe(urls: {
   photoId?: number | null;
 }): Promise<Blob | null> {
   const candidates: string[] = [];
-  if (urls.corsUrl) candidates.push(stripCacheBusterParam(urls.corsUrl));
+  const pushUnique = (u?: string | null) => {
+    if (!u || typeof u !== 'string') return;
+    const clean = stripCacheBusterParam(u);
+    if (clean && !candidates.includes(clean)) candidates.push(clean);
+  };
+
   if (urls.photoId) {
-    const proxyUrl = buildApiUrl(`/fotowe/file.php?id=${encodeURIComponent(String(urls.photoId))}`);
-    if (!candidates.includes(proxyUrl)) candidates.push(proxyUrl);
+    pushUnique(buildApiUrl(`/fotowe/file.php?id=${encodeURIComponent(String(urls.photoId))}`));
   }
-  if (urls.photoUrl) {
-    const cleanPhotoUrl = stripCacheBusterParam(urls.photoUrl);
-    if (!candidates.includes(cleanPhotoUrl)) {
-      candidates.push(cleanPhotoUrl);
-    }
+
+  const cleanCors = urls.corsUrl ? stripCacheBusterParam(urls.corsUrl) : '';
+  const cleanPhoto = urls.photoUrl ? stripCacheBusterParam(urls.photoUrl) : '';
+
+  // Prefer FOTOWE-hosted media URLs first so export/canvas avoids cross-domain WEDRIVE CORS blocks
+  if (cleanCors && cleanCors.includes('/api/fotowe/')) pushUnique(cleanCors);
+  if (cleanPhoto && cleanPhoto.includes('/api/fotowe/')) pushUnique(cleanPhoto);
+
+  // Fallback to FOTOWE media cache proxy for any remote asset (including WEDRIVE / external URLs)
+  const rawRemoteForCache = cleanPhoto || cleanCors || '';
+  if (rawRemoteForCache && /^https?:\/\//i.test(rawRemoteForCache)) {
+    const cacheProxyUrl = buildFotowePreviewUrl(rawRemoteForCache, 2000, 95);
+    if (cacheProxyUrl) pushUnique(cacheProxyUrl);
   }
+
+  // Remaining direct candidates
+  pushUnique(cleanCors);
+  pushUnique(cleanPhoto);
 
   const token = getActiveToken();
 
@@ -2458,6 +2474,78 @@ function deleteEntryFromStore(db: IDBDatabase, key: IDBValidKey): Promise<boolea
   });
 }
 
+function openBackupDbWritable(dbName: string): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(dbName, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains('p')) {
+          req.result.createObjectStore('p');
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function saveLocalProjectBackup(
+  userScopeIdentity: string | number,
+  backupPayload: FotoweSaveProjectPayload
+): Promise<boolean> {
+  const scopeSlug = String(userScopeIdentity || 'anon')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_');
+  const dbName = `fotowe_u_${scopeSlug}`;
+  const db = await openBackupDbWritable(dbName);
+  if (!db) return false;
+  try {
+    const recordKey = String(
+      backupPayload.id || backupPayload.project_id || `backup_${Date.now().toString(36)}`
+    );
+    return await new Promise<boolean>((resolve) => {
+      try {
+        const tx = db.transaction('p', 'readwrite');
+        tx.objectStore('p').put(
+          {
+            ...backupPayload,
+            saved: Date.now(),
+            isLocalBackup: true,
+          },
+          recordKey
+        );
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch {
+        resolve(false);
+      }
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function deleteLocalProjectBackup(
+  userScopeIdentity: string | number,
+  projectId: string | number
+): Promise<void> {
+  const cleanId = String(projectId ?? '').trim();
+  if (!cleanId) return;
+  const scopeSlug = String(userScopeIdentity || 'anon')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_');
+  const db = await openDbIfExists(`fotowe_u_${scopeSlug}`);
+  if (!db) return;
+  try {
+    await deleteEntryFromStore(db, cleanId);
+  } finally {
+    db.close();
+  }
+}
+
 export async function migrateIndexedDbProjects(
   userScopeIdentity: string | number
 ): Promise<{ migratedCount: number; failedCount: number }> {
@@ -2490,6 +2578,22 @@ export async function migrateIndexedDbProjects(
       for (const entry of entries) {
         const raw = entry.value;
         if (!raw || typeof raw !== 'object') continue;
+
+        if (raw.isLocalBackup === true && Array.isArray(raw.artboards) && raw.artboards.length > 0) {
+          try {
+            const savedRes = await fotoweApi.saveProject(raw as FotoweSaveProjectPayload);
+            if (savedRes && savedRes.id) {
+              await deleteEntryFromStore(db, entry.key);
+              serverProjectIds.add(String(savedRes.id));
+              migratedCount++;
+            } else {
+              failedCount++;
+            }
+          } catch {
+            failedCount++;
+          }
+          continue;
+        }
 
         // Normalize legacy 'current' format vs multi-artboard format
         const rawImages: Array<{ blob?: Blob; name?: string }> = Array.isArray(raw.images)
