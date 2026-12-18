@@ -494,43 +494,91 @@ function extractEntryUrl(entry: any): string | null {
   );
 }
 
+function collectParsedPayloads(raw: any, envelope?: any): Array<Record<string, any>> {
+  const rawObj = parseJsonObject(raw) ?? (raw && typeof raw === 'object' ? raw : null);
+  const envObj = parseJsonObject(envelope) ?? (envelope && typeof envelope === 'object' ? envelope : null);
+  const rawDataObj = parseJsonObject(rawObj?.data);
+  const rawProjJson = parseJsonObject(rawObj?.project_json);
+  const rawCanvas = parseJsonObject(rawObj?.canvas_json);
+  const rawDataProjJson = parseJsonObject(rawDataObj?.project_json);
+  const rawDataCanvas = parseJsonObject(rawDataObj?.canvas_json);
+
+  const envProj = parseJsonObject(envObj?.project);
+  const envProjData = parseJsonObject(envProj?.data);
+  const envProjJson = parseJsonObject(envProj?.project_json);
+  const envProjCanvas = parseJsonObject(envProj?.canvas_json);
+  const envProjDataProjJson = parseJsonObject(envProjData?.project_json);
+
+  const envData = parseJsonObject(envObj?.data);
+  const envDataProj = parseJsonObject(envData?.project);
+  const envDataProjData = parseJsonObject(envDataProj?.data);
+  const envDataProjJson = parseJsonObject(envData?.project_json);
+  const envDataCanvas = parseJsonObject(envData?.canvas_json);
+
+  const envProjJsonTop = parseJsonObject(envObj?.project_json);
+  const envCanvas = parseJsonObject(envObj?.canvas_json);
+
+  const list: Array<Record<string, any>> = [];
+  const pushUnique = (obj: Record<string, any> | null) => {
+    if (obj && typeof obj === 'object' && !list.includes(obj)) {
+      list.push(obj);
+    }
+  };
+  [
+    rawObj,
+    rawDataObj,
+    rawProjJson,
+    rawDataProjJson,
+    rawCanvas,
+    rawDataCanvas,
+    envProj,
+    envProjData,
+    envProjJson,
+    envProjDataProjJson,
+    envProjCanvas,
+    envData,
+    envDataProj,
+    envDataProjData,
+    envDataProjJson,
+    envDataCanvas,
+    envProjJsonTop,
+    envCanvas,
+    envObj,
+  ].forEach(pushUnique);
+  return list;
+}
+
+function parseArrayOrIndexedMap(input: unknown): any[] | null {
+  const arr = parseArrayLike(input);
+  if (arr) return arr;
+  const obj = parseJsonObject(input);
+  if (obj) {
+    const entries = Object.entries(obj).filter(([k]) => /^\d+$/.test(k));
+    if (entries.length > 0) {
+      entries.sort(([a], [b]) => Number(a) - Number(b));
+      const dense: any[] = [];
+      entries.forEach(([k, val]) => {
+        dense[Number(k)] = val;
+      });
+      return dense;
+    }
+  }
+  return null;
+}
+
 function extractImagesCollection(raw: any, envelope?: any): any[] {
-  const rawCanvas = parseJsonObject(raw?.canvas_json);
-  const envProjCanvas = parseJsonObject(envelope?.project?.canvas_json);
-  const envDataCanvas = parseJsonObject(envelope?.data?.canvas_json);
-  const candidates = [
-    raw?.images,
-    raw?.data?.images,
-    rawCanvas?.images,
-    envelope?.project?.images,
-    envProjCanvas?.images,
-    envelope?.data?.images,
-    envDataCanvas?.images,
-    envelope?.images,
-  ];
-  for (const c of candidates) {
-    const arr = parseArrayLike(c);
+  const payloads = collectParsedPayloads(raw, envelope);
+  for (const p of payloads) {
+    const arr = parseArrayOrIndexedMap(p?.images);
     if (arr && arr.length > 0) return arr;
   }
   return [];
 }
 
 function extractAssetsCollection(raw: any, envelope?: any): any[] {
-  const rawCanvas = parseJsonObject(raw?.canvas_json);
-  const envProjCanvas = parseJsonObject(envelope?.project?.canvas_json);
-  const envDataCanvas = parseJsonObject(envelope?.data?.canvas_json);
-  const candidates = [
-    raw?.assets,
-    raw?.data?.assets,
-    rawCanvas?.assets,
-    envelope?.project?.assets,
-    envProjCanvas?.assets,
-    envelope?.data?.assets,
-    envDataCanvas?.assets,
-    envelope?.assets,
-  ];
-  for (const c of candidates) {
-    const arr = parseArrayLike(c);
+  const payloads = collectParsedPayloads(raw, envelope);
+  for (const p of payloads) {
+    const arr = parseArrayOrIndexedMap(p?.assets);
     if (arr && arr.length > 0) return arr;
   }
   return [];
@@ -610,32 +658,12 @@ function countFilledSlotsInArtboards(artboardsArr: any[]): { count: number; hasS
 }
 
 function extractArtboardsArray(raw: any, envelope?: any): any[] {
-  const rawCanvas = parseJsonObject(raw?.canvas_json);
-  const envProjCanvas = parseJsonObject(envelope?.project?.canvas_json);
-  const envDataCanvas = parseJsonObject(envelope?.data?.canvas_json);
-  const envCanvas = parseJsonObject(envelope?.canvas_json);
-
-  // Check parsed canvas_json.artboards first, then project.artboards; score by length and filled photos
-  const candidates = [
-    rawCanvas?.artboards,
-    envProjCanvas?.artboards,
-    envDataCanvas?.artboards,
-    envCanvas?.artboards,
-    raw?.artboards,
-    envelope?.project?.artboards,
-    envelope?.data?.artboards,
-    envelope?.artboards,
-    rawCanvas?.pages,
-    envProjCanvas?.pages,
-    envDataCanvas?.pages,
-    envCanvas?.pages,
-    raw?.pages,
-    envelope?.project?.pages,
-    envelope?.data?.pages,
-    raw?.data?.artboards,
-    raw?.data?.pages,
-    envelope?.pages,
-  ];
+  const payloads = collectParsedPayloads(raw, envelope);
+  const candidates: unknown[] = [];
+  for (const p of payloads) {
+    if (p?.artboards !== undefined) candidates.push(p.artboards);
+    if (p?.pages !== undefined) candidates.push(p.pages);
+  }
 
   let bestArr: any[] | null = null;
   let bestScore = -1;
@@ -896,8 +924,11 @@ function normalizeArtboardsPayload(
       a: typeof b?.a === 'number' ? b.a : Number(b?.active_slot ?? 0) || 0,
       thumbnail_url: normalizeAssetUrl(b?.thumbnail_url ?? null),
       slots: rawSlots.map((q: any, slotIdx: number) => {
-        const hasImIdx = typeof q?.im === 'number' && q.im >= 0;
-        const imgEntry = hasImIdx ? images[q.im] : null;
+        const rawIm = q?.im;
+        const parsedIm =
+          rawIm !== undefined && rawIm !== null && rawIm !== '' ? Number(rawIm) : NaN;
+        const hasImIdx = Number.isFinite(parsedIm) && parsedIm >= 0;
+        const imgEntry = hasImIdx ? images[parsedIm] : null;
         const fromImages = extractEntryUrl(imgEntry);
         const fromSlot = extractSlotUrl(q);
 
@@ -910,7 +941,8 @@ function normalizeArtboardsPayload(
               resolvedPhotoId ||
               q?.wedrive_file_id ||
               fromImages ||
-              fromSlot
+              fromSlot ||
+              q?.data_url
           );
 
         const currentAssetIdx = hasRef ? assetPosIdx++ : -1;
@@ -921,7 +953,7 @@ function normalizeArtboardsPayload(
           (currentAssetIdx >= 0 ? assets[currentAssetIdx] : null);
         const fromAssets = extractEntryUrl(matchedAsset);
 
-        // Required fallback order: images[im].url -> slot.url -> data.assets[i].url -> project.thumbnail_url
+        // Required fallback order: images[im].url -> slot.url -> assets[i].url -> thumbnail_url
         const resolvedUrl = fromImages || fromSlot || fromAssets || (hasRef ? projectThumb : null);
         const resolvedCorsUrl = normalizeAssetUrl(q?.cors_url ?? null) ?? resolvedUrl;
         const resolvedThumbUrl = normalizeAssetUrl(q?.thumb_url ?? null) ?? resolvedUrl;
@@ -959,7 +991,7 @@ function normalizeArtboardsPayload(
           thumb_url: resolvedThumbUrl,
           wedrive_file_id: q?.wedrive_file_id ?? matchedAsset?.wedrive_file_id ?? null,
           path: typeof (q?.path ?? matchedAsset?.path) === 'string' ? (q?.path ?? matchedAsset?.path) : null,
-          im: hasImIdx ? q.im : undefined,
+          im: hasImIdx ? parsedIm : undefined,
           name:
             typeof q?.name === 'string' && q.name
               ? q.name
@@ -1604,44 +1636,87 @@ export const fotoweApi = {
     const user = getCurrentFotoweUser(userOverride);
     const encodedId = encodeURIComponent(projectId);
     const identityQuery = `&email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
-    const { json } = await fetchJsonWithFallback(
-      [
-        `${FOTOWE_API_BASE}/projects/access.php?op=open&id=${encodedId}${identityQuery}`,
-        `${FOTOWE_API_BASE}/projects/load.php?id=${encodedId}${identityQuery}`,
-        `${FOTOWE_API_BASE}/read.php?id=${encodedId}${identityQuery}`,
-        `${FOTOWE_API_BASE}/projects/detail.php?id=${encodedId}${identityQuery}`,
-        `${FOTOWE_API_BASE}/projects/read.php?id=${encodedId}${identityQuery}`,
-        `${FOTOWE_API_BASE}/detail.php?id=${encodedId}${identityQuery}`,
-      ],
-      () => ({
-        method: 'GET',
-        cache: 'default',
-        headers: readHeaders(),
-      })
-    );
+    const endpoints = [
+      `${FOTOWE_API_BASE}/projects/access.php?op=open&id=${encodedId}${identityQuery}`,
+      `${FOTOWE_API_BASE}/projects/load.php?id=${encodedId}${identityQuery}`,
+      `${FOTOWE_API_BASE}/read.php?id=${encodedId}${identityQuery}`,
+      `${FOTOWE_API_BASE}/projects/detail.php?id=${encodedId}${identityQuery}`,
+      `${FOTOWE_API_BASE}/projects/read.php?id=${encodedId}${identityQuery}`,
+      `${FOTOWE_API_BASE}/detail.php?id=${encodedId}${identityQuery}`,
+    ];
+    const reqFactory = () => ({
+      method: 'GET',
+      cache: 'default' as RequestCache,
+      headers: readHeaders(),
+    });
 
-    let candidate: any =
-      json?.project ??
-      json?.data?.project ??
-      json?.data ??
-      json?.projects ??
-      json;
-    if (Array.isArray(candidate)) {
-      candidate =
-        candidate.find((item) => String(item?.id ?? item?.project_id) === String(projectId)) ??
-        candidate[0];
-    }
-    if (!candidate || typeof candidate !== 'object') {
+    const extractDetailFromJson = (json: any): FotoweProjectDetail | null => {
+      const parsedJson = parseJsonObject(json) ?? json;
+      const parsedData = parseJsonObject(parsedJson?.data);
+      const parsedProj = parseJsonObject(parsedJson?.project);
+      const parsedDataProj = parseJsonObject(parsedData?.project);
+      let candidate: any =
+        parsedProj ??
+        parsedDataProj ??
+        parsedData ??
+        parsedJson?.projects ??
+        parsedJson;
+      if (Array.isArray(candidate)) {
+        candidate =
+          candidate.find((item) => String(item?.id ?? item?.project_id) === String(projectId)) ??
+          candidate[0];
+      }
+      if (!candidate || typeof candidate !== 'object') return null;
+
+      const detail = normalizeProjectDetail(candidate, parsedJson, userOverride);
+      // Shared workspace mode: keep editing enabled across users unless explicitly blocked by server
+      if (candidate?.can_edit !== false && parsedJson?.can_edit !== false) {
+        detail.can_edit = true;
+        detail.is_read_only = false;
+      }
+      return detail;
+    };
+
+    const { json } = await fetchJsonWithFallback(endpoints, reqFactory);
+    let primaryDetail = extractDetailFromJson(json);
+    if (!primaryDetail) {
       throw new Error('Detail project tidak ditemukan di server.');
     }
 
-    const detail = normalizeProjectDetail(candidate, json, userOverride);
-    // Shared workspace mode: keep editing enabled across users unless explicitly blocked by server
-    if (candidate?.can_edit !== false && json?.can_edit !== false) {
-      detail.can_edit = true;
-      detail.is_read_only = false;
+    // If primary endpoint (e.g. access.php?op=open) returned metadata without artboards,
+    // explicitly query fallback endpoints (load.php / read.php) so multi-artboard data is never lost!
+    if (!primaryDetail.artboards || primaryDetail.artboards.length === 0) {
+      for (const fallbackUrl of endpoints.slice(1)) {
+        try {
+          const fallbackRes = await fetchJsonWithFallback([fallbackUrl], reqFactory);
+          const fallbackDetail = extractDetailFromJson(fallbackRes.json);
+          if (fallbackDetail && fallbackDetail.artboards && fallbackDetail.artboards.length > 0) {
+            primaryDetail = {
+              ...primaryDetail,
+              ...fallbackDetail,
+              name: !isPlaceholderProjectName(primaryDetail.name)
+                ? primaryDetail.name
+                : fallbackDetail.name,
+              owner_name: primaryDetail.owner_name || fallbackDetail.owner_name,
+              permissions:
+                primaryDetail.permissions && primaryDetail.permissions.length > 0
+                  ? primaryDetail.permissions
+                  : fallbackDetail.permissions,
+              can_edit: primaryDetail.can_edit !== false && fallbackDetail.can_edit !== false,
+            };
+            break;
+          }
+        } catch {
+          // Try next detail endpoint
+        }
+      }
     }
-    return detail;
+
+    if (!primaryDetail.artboards || primaryDetail.artboards.length === 0) {
+      throw new Error('Data artboard project kosong atau belum dapat dimuat dari server.');
+    }
+
+    return primaryDetail;
   },
 
   async saveProject(

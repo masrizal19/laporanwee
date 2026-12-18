@@ -353,6 +353,7 @@
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(290px, 340px) 1fr;
+  grid-template-rows: minmax(0, 1fr);
 }
 
 .fotowe-fullscreen-shell .side {
@@ -360,6 +361,7 @@
   flex-direction: initial;
   align-items: initial;
   gap: initial;
+  min-height: 0;
   overflow-y: auto;
   padding: 20px;
   background: var(--panel);
@@ -462,6 +464,7 @@
   .fotowe-fullscreen-shell .ed {
     flex: none;
     grid-template-columns: 1fr;
+    grid-template-rows: auto;
   }
   .fotowe-fullscreen-shell .main {
     order: -1;

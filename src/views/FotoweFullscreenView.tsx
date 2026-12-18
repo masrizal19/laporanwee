@@ -360,6 +360,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     const dirtyProjects = new Map<string, ProjectData>();
     const localBackupProjects = new Set<string>();
     let isBatchSaving = false;
+    let openRequestToken = 0;
+    let isOpeningProject = false;
 
     function isEditorHash(hash = window.location.hash): boolean {
       return /^#editor(?:[#/?].*)?$/i.test(String(hash || '').trim());
@@ -563,8 +565,32 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       if (bar) bar.hidden = !loading;
       const svBtn = $('sv') as HTMLButtonElement | null;
       if (svBtn) {
+        svBtn.hidden = false;
         svBtn.textContent = loading ? 'Menyimpan…' : 'Save Project';
         svBtn.disabled = loading || !canModify();
+      }
+    }
+    function restoreEditorActionButtons() {
+      if (disposed) return;
+      const svBtn = $('sv') as HTMLButtonElement | null;
+      if (svBtn) {
+        svBtn.hidden = false;
+        if (!activeSavePromise) svBtn.textContent = 'Save Project';
+      }
+      const dlBtn = $('dl') as HTMLButtonElement | null;
+      if (dlBtn) {
+        dlBtn.hidden = false;
+        dlBtn.textContent = 'Download PNG';
+      }
+      const prBtn = $('pr') as HTMLButtonElement | null;
+      if (prBtn) {
+        prBtn.hidden = false;
+        prBtn.textContent = 'Print';
+      }
+      const dlaBtn = $('dla') as HTMLButtonElement | null;
+      if (dlaBtn) {
+        dlaBtn.hidden = false;
+        dlaBtn.textContent = 'Export All (ZIP)';
       }
     }
     function updateSaveAllButton() {
@@ -881,7 +907,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       const pickGalleryEl = $('pickGallery') as HTMLButtonElement | null;
       if (pickGalleryEl) pickGalleryEl.disabled = !L.n || !editable;
       ($('delsel') as HTMLButtonElement).disabled = !editable || !sel.some((i) => !!sl(i).img);
-      ($('sv') as HTMLButtonElement).disabled = !editable || Boolean(activeSavePromise);
+      const svBtn = $('sv') as HTMLButtonElement | null;
+      if (svBtn) {
+        svBtn.hidden = false;
+        svBtn.disabled = !editable || Boolean(activeSavePromise);
+      }
       const shrBtn = $('shr') as HTMLButtonElement | null;
       if (shrBtn) {
         shrBtn.hidden = !proj.canManagePermissions;
@@ -894,13 +924,25 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
       status();
       const disOut = f === 0;
-      ($('dl') as HTMLButtonElement).disabled = disOut;
-      ($('pr') as HTMLButtonElement).disabled = disOut;
-      ($('dla') as HTMLButtonElement).disabled = !proj.artboards.some((b) =>
-        b.slots.some(
-          (x) => !!(x && (x.img || x.status === 'filled' || x.photoUrl || x.imageUrl || x.src || x.dataUrl || x.photoId || x.wedriveFileId))
-        )
-      );
+      const dlBtn = $('dl') as HTMLButtonElement | null;
+      if (dlBtn) {
+        dlBtn.hidden = false;
+        dlBtn.disabled = disOut;
+      }
+      const prBtn = $('pr') as HTMLButtonElement | null;
+      if (prBtn) {
+        prBtn.hidden = false;
+        prBtn.disabled = disOut;
+      }
+      const dlaBtn = $('dla') as HTMLButtonElement | null;
+      if (dlaBtn) {
+        dlaBtn.hidden = false;
+        dlaBtn.disabled = !proj.artboards.some((b) =>
+          b.slots.some(
+            (x) => !!(x && (x.img || x.status === 'filled' || x.photoUrl || x.imageUrl || x.src || x.dataUrl || x.photoId || x.wedriveFileId))
+          )
+        );
+      }
       const ct = `${('0' + f).slice(-2)} / ${('0' + L.n).slice(-2)}`;
       const cntEl = $('cnt');
       if (cntEl.textContent !== ct) {
@@ -3137,17 +3179,30 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             typeof q?.slot_index === 'number' && Number.isFinite(q.slot_index) && q.slot_index >= 0
               ? q.slot_index
               : arrIdx;
-          const imgObj =
-            typeof q?.im === 'number' && q.im >= 0 && imagesArr[q.im] ? imagesArr[q.im] : null;
+          const rawIm: unknown = q?.im;
+          const imIndex =
+            typeof rawIm === 'number'
+              ? rawIm
+              : typeof rawIm === 'string' && rawIm.trim() !== ''
+              ? Number(rawIm)
+              : NaN;
+          const hasImIndex = Number.isFinite(imIndex) && imIndex >= 0;
+          const imgObj = hasImIndex && imagesArr[imIndex] ? imagesArr[imIndex] : null;
           const fromImgArr =
             typeof imgObj === 'string'
               ? imgObj
-              : imgObj?.url ?? imgObj?.file_url ?? imgObj?.mirror_url ?? imgObj?.data_url ?? null;
+              : imgObj?.url ??
+                imgObj?.file_url ??
+                imgObj?.photo_url ??
+                imgObj?.mirror_url ??
+                imgObj?.src ??
+                imgObj?.data_url ??
+                null;
           const fromSlot = q ? resolveSlotImgUrl(q) || q.data_url || null : null;
           const hasMediaRef = Boolean(
             q &&
               q.status !== 'empty' &&
-              (q.photo_id || fromImgArr || fromSlot || typeof q.im === 'number' || q.wedrive_file_id || q.data_url || q.status === 'filled')
+              (q.photo_id || fromImgArr || fromSlot || hasImIndex || q.wedrive_file_id || q.data_url || q.status === 'filled')
           );
 
           if (hasMediaRef && q) {
@@ -3162,10 +3217,12 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
                 ? matchedAsset
                 : matchedAsset?.url ??
                   matchedAsset?.file_url ??
+                  matchedAsset?.photo_url ??
                   matchedAsset?.mirror_url ??
                   matchedAsset?.source_url ??
                   null;
 
+            // Priority: images[im].url -> slot.url -> assets[i].url -> thumbnail_url
             const resolvedUrl =
               fromImgArr || fromSlot || fromAsset || detail.thumbnail_url || null;
             const slotSourceType: 'device' | 'wedrive' =
@@ -3222,7 +3279,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       });
 
       if (!hydratedArtboards.length) {
-        hydratedArtboards.push(newAb('Artboard 1', '4R', 1));
+        throw new Error('Data artboard project kosong atau gagal dimuat dari server.');
       }
 
       const resolvedColorMode: FotoweColorMode =
@@ -3230,13 +3287,20 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           detail.color_mode ?? detail.colorMode ?? detail.canvas_json?.colorMode ?? detail.color
         ) || 'rgb';
 
+      const activeArtboardIdx =
+        typeof detail.active === 'number' &&
+        detail.active >= 0 &&
+        detail.active < hydratedArtboards.length
+          ? detail.active
+          : 0;
+
       const access = resolveProjectAccess(detail, resolveCurrentUser());
       const projectObj: ProjectData = {
         id: detail.id,
         name: detail.name,
         dpi: detail.dpi || 300,
         colorMode: resolvedColorMode,
-        active: 0,
+        active: activeArtboardIdx,
         saved: detail.saved,
         serverPhotoCount: Math.max(detail.server_photo_count || 0, detail.photos || 0),
         ownerUserId: detail.owner_user_id,
@@ -3264,8 +3328,10 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         isRemotePersisted: true,
       };
 
-      // Eagerly hydrate ONLY artboard 0 (current active view) with max 4 concurrency
-      const missingCount = await ensureArtboardSlotsLoaded(projectObj, 0, { renderIfActive: false });
+      // Eagerly hydrate ONLY active artboard with max 4 concurrency
+      const missingCount = await ensureArtboardSlotsLoaded(projectObj, activeArtboardIdx, {
+        renderIfActive: false,
+      });
       return { project: projectObj, missingCount };
     }
 
@@ -3274,13 +3340,18 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         await activeSavePromise.catch(() => {});
       }
 
+      const myToken = ++openRequestToken;
+      isOpeningProject = true;
       setHomeBarLoading(true);
       toast('Membuka project dari server…');
       try {
         const detail = await fotoweApi.getProjectDetail(id, resolveCurrentUser());
-        if (disposed) return;
+        if (disposed || myToken !== openRequestToken) return;
         const { project: hydrated, missingCount } = await hydrateServerDetail(detail);
-        if (disposed) return;
+        if (disposed || myToken !== openRequestToken) return;
+        if (!hydrated.artboards || hydrated.artboards.length === 0) {
+          throw new Error('Data artboard project kosong atau gagal dimuat dari server.');
+        }
 
         const dbProjectId = String(hydrated.id || id);
         hydrated.id = dbProjectId;
@@ -3290,18 +3361,15 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         proj = hydrated;
         activeProjectId = normalizeWireProjectId(dbProjectId);
         persistLastActiveProjectId(dbProjectId);
-        useAb(0);
+        useAb(hydrated.active || 0);
 
-        if (isEditorHash()) route();
-        else window.location.hash = 'editor';
+        if (!isEditorHash()) {
+          window.location.hash = 'editor';
+        }
+        route();
 
-        $('editor').classList.toggle('gray', hydrated.colorMode === 'grayscale');
-        setup();
-        ui();
-        renderStrip();
+        // Set baseline savedSig AFTER route()/setup()/ui()/clamp so status immediately reads saved
         frame();
-
-        // Set baseline savedSig AFTER initial setup/clamp/frame so status immediately reads saved
         savedSig = sig();
         hasUnsavedChanges = false;
         status();
@@ -3317,14 +3385,22 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           toast('Project berhasil dibuka.');
         }
       } catch (err: any) {
-        if (!disposed) {
+        if (!disposed && myToken === openRequestToken) {
           toast(
-            formatFotoweError(err, 'Project tidak dapat dibuka dari server. Silakan coba lagi.'),
-            'err'
+            formatFotoweError(err, 'Project tidak dapat dibuka dari server. Data project lama tidak diubah.'),
+            'err',
+            { durationMs: 5500 }
           );
         }
       } finally {
+        if (myToken === openRequestToken) {
+          isOpeningProject = false;
+        }
         setHomeBarLoading(isLoadingList);
+        if (!disposed) {
+          restoreEditorActionButtons();
+          if (proj) ui();
+        }
       }
     }
 
@@ -4327,6 +4403,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         if (st.a >= cur().n) st.a = 0;
         swap('editor', 'home');
         $('editor').classList.toggle('gray', proj.colorMode === 'grayscale');
+        restoreEditorActionButtons();
         setup();
         ui();
         renderStrip();
@@ -4340,6 +4417,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             }
           }, 120);
         }
+      } else if (isEditorHash() && isOpeningProject) {
+        return;
       } else {
         if (proj) {
           if (canModify() && (!proj.isRemotePersisted || savedSig !== sig())) {
@@ -4453,7 +4532,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       }
       if (disposed) return;
 
-      if (isEditorHash()) {
+      if (isEditorHash() && !proj && !isOpeningProject) {
         const validProjects = plist.filter((p) => !isEmptyUntitledProject(p));
         if (validProjects.length) {
           const lastId = readLastActiveProjectId();
