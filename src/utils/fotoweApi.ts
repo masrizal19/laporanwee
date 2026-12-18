@@ -1,11 +1,13 @@
 import { buildApiUrl } from './api';
 import {
   fetchWithTimeout,
+  pruneStorageCache,
   DEFAULT_REQUEST_TIMEOUT_MS,
   UPLOAD_REQUEST_TIMEOUT_MS,
 } from './apiCache';
 
 const FOTOWE_API_BASE = 'https://api-laporanwe.mkverse.my.id/api/fotowe';
+export const FOTOWE_PREVIEW_CACHE_ENDPOINT = `${FOTOWE_API_BASE}/preview_cache.php`;
 
 export const getActiveToken = (): string => {
   try {
@@ -80,6 +82,7 @@ export function getCurrentFotoweUser(override?: Partial<FotoweCurrentUser> | nul
 export interface FotoweSlotPayload {
   slot_index: number;
   photo_id?: number | null;
+  full_url?: string | null;
   photo_url?: string | null;
   photoUrl?: string | null;
   imageUrl?: string | null;
@@ -89,6 +92,7 @@ export interface FotoweSlotPayload {
   src?: string | null;
   cors_url?: string | null;
   thumb_url?: string | null;
+  preview_url?: string | null;
   name?: string;
   file_size?: number;
   z: number;
@@ -129,6 +133,7 @@ export interface FotoweProjectSummary {
   n: number;
   photos: number;
   thumbnail_url?: string | null;
+  preview_url?: string | null;
   fallback_preview_url?: string | null;
   artboards?: FotoweArtboardPayload[];
   visibility?: 'workspace' | 'private';
@@ -170,100 +175,6 @@ export interface UploadedFotowePhoto {
   file_size: number;
   width: number;
   height: number;
-}
-
-export const FOTOWE_LIST_CACHE_TTL_MS = 25000; // 25s short-lived project list cache (15-30s)
-export const FOTOWE_MAX_CONCURRENCY = 4;
-
-function stripCacheBusterParam(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl, 'https://api-laporanwe.mkverse.my.id');
-    parsed.searchParams.delete('t');
-    parsed.searchParams.delete('_t');
-    return /^https?:\/\//i.test(rawUrl)
-      ? parsed.toString()
-      : `${parsed.pathname}${parsed.search}`;
-  } catch {
-    return rawUrl.replace(/([?&])_?t=[^&]*(&?)/gi, (_m, sep, trailing) =>
-      sep === '?' && trailing ? '?' : trailing ? sep : ''
-    );
-  }
-}
-
-export function buildFotowePreviewUrl(
-  rawUrl?: string | null,
-  width = 320,
-  quality = 62
-): string | null {
-  const normalized = normalizeAssetUrl(rawUrl);
-  if (!normalized) return null;
-  if (normalized.startsWith('data:') || normalized.startsWith('blob:')) {
-    return normalized;
-  }
-  if (normalized.includes('/fotowe/preview_cache.php')) {
-    return normalized;
-  }
-  return `${FOTOWE_API_BASE}/preview_cache.php?src=${encodeURIComponent(normalized)}&w=${Math.round(
-    width
-  )}&q=${Math.round(quality)}&stream=1`;
-}
-
-export async function runWithConcurrency<T>(
-  tasks: Array<() => Promise<T>>,
-  limit: number = FOTOWE_MAX_CONCURRENCY
-): Promise<T[]> {
-  if (!tasks.length) return [];
-  const cap = Math.max(1, Math.min(FOTOWE_MAX_CONCURRENCY, limit));
-  const results = new Array<T>(tasks.length);
-  let cursor = 0;
-
-  const worker = async () => {
-    while (cursor < tasks.length) {
-      const idx = cursor++;
-      results[idx] = await tasks[idx]();
-    }
-  };
-
-  const workers = Array.from({ length: Math.min(cap, tasks.length) }, () => worker());
-  await Promise.all(workers);
-  return results;
-}
-
-function createConcurrencyQueue(limit: number = FOTOWE_MAX_CONCURRENCY) {
-  let active = 0;
-  const queue: Array<() => void> = [];
-  const cap = Math.max(1, Math.min(FOTOWE_MAX_CONCURRENCY, limit));
-
-  return async function enqueue<T>(fn: () => Promise<T>): Promise<T> {
-    if (active >= cap) {
-      await new Promise<void>((resolve) => {
-        queue.push(resolve);
-      });
-    }
-    active++;
-    try {
-      return await fn();
-    } finally {
-      active--;
-      const next = queue.shift();
-      if (next) next();
-    }
-  };
-}
-
-const enqueuePhotoFetch = createConcurrencyQueue(FOTOWE_MAX_CONCURRENCY);
-const enqueueApiGetFetch = createConcurrencyQueue(FOTOWE_MAX_CONCURRENCY);
-
-function readHeaders(): Record<string, string> {
-  // Keep GET headers minimal (no Content-Type, no X-Admin-Email) to avoid unnecessary CORS preflights
-  const token = getActiveToken();
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-  };
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  return headers;
 }
 
 function authHeaders(extra?: Record<string, string>, emailOverride?: string): Record<string, string> {
@@ -324,6 +235,46 @@ function normalizeAssetUrl(rawUrl?: string | null): string | null {
     return clean;
   }
   return `https://api-laporanwe.mkverse.my.id/${clean.replace(/^\/+/, '')}`;
+}
+
+export function isFotowePreviewCacheUrl(rawUrl?: string | null): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  return /\/preview_cache\.php(?:\?|$)/i.test(rawUrl);
+}
+
+export function unwrapFotoweOriginalUrl(rawUrl?: string | null): string | null {
+  let current = normalizeAssetUrl(rawUrl);
+  if (!current) return null;
+  for (let depth = 0; depth < 3; depth++) {
+    if (!isFotowePreviewCacheUrl(current)) break;
+    try {
+      const parsed = new URL(current, FOTOWE_API_BASE);
+      const srcParam = parsed.searchParams.get('src');
+      if (!srcParam) break;
+      const next = normalizeAssetUrl(srcParam);
+      if (!next || next === current) break;
+      current = next;
+    } catch {
+      break;
+    }
+  }
+  return current;
+}
+
+export function buildFotowePreviewUrl(
+  rawUrl?: string | null,
+  width = 320,
+  quality = 62
+): string | null {
+  const original = unwrapFotoweOriginalUrl(rawUrl);
+  if (!original) return null;
+  if (original.startsWith('data:') || original.startsWith('blob:')) {
+    return original;
+  }
+  if (!/^https?:\/\//i.test(original)) {
+    return original;
+  }
+  return `${FOTOWE_PREVIEW_CACHE_ENDPOINT}?src=${encodeURIComponent(original)}&w=${width}&q=${quality}&stream=1`;
 }
 
 function parseJsonObject(input: unknown): Record<string, any> | null {
@@ -433,11 +384,14 @@ function extractSlotUrl(q: any): string | null {
   if (!q || typeof q !== 'object') return null;
   const nestedImg =
     q.image && typeof q.image === 'object'
-      ? q.image.url ?? q.image.src ?? q.image.imageUrl ?? q.image.photo_url ?? null
+      ? q.image.full_url ?? q.image.url ?? q.image.src ?? q.image.imageUrl ?? q.image.photo_url ?? null
       : typeof q.image === 'string'
       ? q.image
       : null;
   const raw =
+    q.full_url ??
+    q.original_url ??
+    q.highres_url ??
     q.photo_url ??
     q.photoUrl ??
     q.imageUrl ??
@@ -447,9 +401,10 @@ function extractSlotUrl(q: any): string | null {
     q.url ??
     q.src ??
     q.previewUrl ??
+    q.preview_url ??
     q.thumb_url ??
     null;
-  return normalizeAssetUrl(raw);
+  return unwrapFotoweOriginalUrl(raw);
 }
 
 function extractSlotsCollection(slotsInput: unknown): any[] | null {
@@ -765,8 +720,13 @@ function normalizeArtboardsPayload(rawArtboards: any[], fallbackPaper: string): 
       slots: rawSlots.map((q: any, slotIdx: number) => {
         const resolvedUrl = extractSlotUrl(q);
         const resolvedPhotoId = q?.photo_id != null && Number(q.photo_id) > 0 ? Number(q.photo_id) : null;
-        const resolvedCorsUrl = normalizeAssetUrl(q?.cors_url ?? null) ?? resolvedUrl;
-        const resolvedThumbUrl = normalizeAssetUrl(q?.thumb_url ?? null) ?? resolvedUrl;
+        const resolvedCorsUrl = unwrapFotoweOriginalUrl(q?.cors_url ?? null) ?? resolvedUrl;
+        const previewFallbackBase =
+          resolvedUrl ||
+          (resolvedPhotoId ? buildApiUrl(`/fotowe/file.php?id=${encodeURIComponent(String(resolvedPhotoId))}`) : null);
+        const explicitPreview = normalizeAssetUrl(q?.preview_url ?? q?.thumb_url ?? null);
+        const resolvedThumbUrl =
+          buildFotowePreviewUrl(previewFallbackBase || explicitPreview, 320, 62) ?? explicitPreview;
         const isFilled =
           q?.status === 'filled'
             ? Boolean(resolvedPhotoId || resolvedUrl)
@@ -782,6 +742,7 @@ function normalizeArtboardsPayload(rawArtboards: any[], fallbackPaper: string): 
         return {
           slot_index: typeof q?.slot_index === 'number' ? q.slot_index : Number(q?.slot_index ?? slotIdx),
           photo_id: resolvedPhotoId,
+          full_url: resolvedUrl,
           photo_url: resolvedUrl,
           photoUrl: resolvedUrl,
           imageUrl: resolvedUrl,
@@ -790,6 +751,7 @@ function normalizeArtboardsPayload(rawArtboards: any[], fallbackPaper: string): 
           src: resolvedUrl,
           cors_url: resolvedCorsUrl,
           thumb_url: resolvedThumbUrl,
+          preview_url: resolvedThumbUrl,
           name: typeof q?.name === 'string' ? q.name : typeof q?.photo_name === 'string' ? q.photo_name : '',
           file_size: Number(q?.file_size ?? 0) || 0,
           z: zoomVal,
@@ -806,14 +768,25 @@ function normalizeArtboardsPayload(rawArtboards: any[], fallbackPaper: string): 
 }
 
 function resolveFirstSlotPreviewUrl(artboards: FotoweArtboardPayload[], raw?: any): string | null {
-  const explicit = normalizeAssetUrl(raw?.fallback_preview_url ?? raw?.fallbackPreviewUrl ?? null);
-  if (explicit) return explicit;
+  const explicit = normalizeAssetUrl(
+    raw?.fallback_preview_url ?? raw?.fallbackPreviewUrl ?? raw?.preview_url ?? null
+  );
+  if (explicit) return buildFotowePreviewUrl(explicit, 320, 62) ?? explicit;
   for (const ab of artboards) {
     for (const sl of ab.slots || []) {
-      const candidate = normalizeAssetUrl(sl.thumb_url ?? sl.photo_url ?? sl.imageUrl ?? sl.url ?? sl.src ?? null);
-      if (candidate) return candidate;
+      const origCandidate = unwrapFotoweOriginalUrl(
+        sl.full_url ?? sl.photo_url ?? sl.imageUrl ?? sl.url ?? sl.src ?? null
+      );
+      if (origCandidate) {
+        return buildFotowePreviewUrl(origCandidate, 320, 62) ?? origCandidate;
+      }
+      if (sl.preview_url || sl.thumb_url) {
+        const prev = normalizeAssetUrl(sl.preview_url ?? sl.thumb_url);
+        if (prev) return buildFotowePreviewUrl(prev, 320, 62) ?? prev;
+      }
       if (sl.photo_id && Number(sl.photo_id) > 0) {
-        return buildApiUrl(`/fotowe/file.php?id=${encodeURIComponent(String(sl.photo_id))}`);
+        const fileUrl = buildApiUrl(`/fotowe/file.php?id=${encodeURIComponent(String(sl.photo_id))}`);
+        return buildFotowePreviewUrl(fileUrl, 320, 62) ?? fileUrl;
       }
     }
   }
@@ -886,9 +859,20 @@ function normalizeProjectSummary(
         ? raw.n
         : Number(raw?.artboard_count ?? raw?.pages_count ?? 1) || 1,
     photos: finalPhotos,
-    thumbnail_url: normalizeAssetUrl(
-      raw?.thumbnail_url ?? raw?.thumbnail ?? raw?.thumbnail_data ?? raw?.preview_url ?? null
-    ),
+    thumbnail_url: (() => {
+      const rawThumb = normalizeAssetUrl(
+        raw?.preview_url ?? raw?.thumbnail_url ?? raw?.thumbnail ?? raw?.thumbnail_data ?? null
+      );
+      if (!rawThumb) return null;
+      return buildFotowePreviewUrl(rawThumb, 320, 62) ?? rawThumb;
+    })(),
+    preview_url: (() => {
+      const rawPrev = normalizeAssetUrl(
+        raw?.preview_url ?? raw?.thumbnail_url ?? raw?.thumbnail ?? fallbackPreviewUrl ?? null
+      );
+      if (!rawPrev) return fallbackPreviewUrl;
+      return buildFotowePreviewUrl(rawPrev, 320, 62) ?? rawPrev;
+    })(),
     fallback_preview_url: fallbackPreviewUrl,
     artboards: normalizedArtboards,
     visibility: resolveVisibility(raw, envelope),
@@ -950,126 +934,90 @@ interface ParsedFallbackResult {
   json: any;
 }
 
-const inFlightGetRequests = new Map<string, Promise<ParsedFallbackResult>>();
-
-function isDedupEligibleUrl(url: string): boolean {
-  return /(?:all_data|list_light|access|read|detail)\.php/i.test(url);
-}
-
 async function fetchJsonWithFallback(
   urls: string[],
   initFactory: () => RequestInit,
   timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS
 ): Promise<ParsedFallbackResult> {
-  const cleanUrls = urls.map(stripCacheBusterParam);
-  const sampleInit = initFactory();
-  const method = String(sampleInit.method || 'GET').toUpperCase();
-  const shouldDeduplicate =
-    method === 'GET' && cleanUrls.some((u) => isDedupEligibleUrl(u) || u.includes('/api/fotowe/'));
+  let lastError: (Error & { status?: number }) | null = null;
 
-  const dedupKey = shouldDeduplicate ? `GET:${cleanUrls.join('|')}` : '';
-  if (dedupKey) {
-    const existing = inFlightGetRequests.get(dedupKey);
-    if (existing) {
-      return existing;
-    }
-  }
+  for (let idx = 0; idx < urls.length; idx++) {
+    const url = urls[idx];
+    const hasNext = idx < urls.length - 1;
 
-  const execute = async (): Promise<ParsedFallbackResult> => {
-    let lastError: (Error & { status?: number }) | null = null;
-
-    for (let idx = 0; idx < cleanUrls.length; idx++) {
-      const url = cleanUrls[idx];
-      const hasNext = idx < cleanUrls.length - 1;
-
+    try {
+      const res = await fetchWithTimeout(url, initFactory(), timeoutMs);
+      const text = await res.text();
+      let json: any = null;
       try {
-        const reqInit = initFactory();
-        const res =
-          method === 'GET'
-            ? await enqueueApiGetFetch(() => fetchWithTimeout(url, reqInit, timeoutMs))
-            : await fetchWithTimeout(url, reqInit, timeoutMs);
-        const text = await res.text();
-        let json: any = null;
-        try {
-          json = text ? JSON.parse(text) : null;
-        } catch {
-          json = null;
-        }
+        json = text ? JSON.parse(text) : null;
+      } catch {
+        json = null;
+      }
 
-        // If endpoint path doesn't exist (404/405) or returned non-JSON error page, try fallback path
-        if (hasNext && (res.status === 404 || res.status === 405 || (!res.ok && json === null))) {
-          lastError = Object.assign(
-            new Error((json && json.message) || `Endpoint FOTOWE merespons HTTP ${res.status}.`),
-            { status: res.status }
-          );
-          continue;
-        }
+      // If endpoint path doesn't exist (404/405) or returned non-JSON error page, try fallback path
+      if (hasNext && (res.status === 404 || res.status === 405 || (!res.ok && json === null))) {
+        lastError = Object.assign(
+          new Error((json && json.message) || `Endpoint FOTOWE merespons HTTP ${res.status}.`),
+          { status: res.status }
+        );
+        continue;
+      }
 
-        if (!res.ok) {
-          const err = Object.assign(
-            new Error(
-              (json && typeof json.message === 'string' && json.message.trim()) ||
-                (res.status === 401
-                  ? 'Sesi akun Anda telah berakhir. Silakan masuk kembali.'
-                  : res.status === 403
-                  ? 'Anda tidak memiliki izin untuk melakukan tindakan ini.'
-                  : `Server FOTOWE merespons HTTP ${res.status}.`)
-            ),
-            { status: res.status }
-          );
-          throw err;
-        }
+      if (!res.ok) {
+        const err = Object.assign(
+          new Error(
+            (json && typeof json.message === 'string' && json.message.trim()) ||
+              (res.status === 401
+                ? 'Sesi akun Anda telah berakhir. Silakan masuk kembali.'
+                : res.status === 403
+                ? 'Anda tidak memiliki izin untuk melakukan tindakan ini.'
+                : `Server FOTOWE merespons HTTP ${res.status}.`)
+          ),
+          { status: res.status }
+        );
+        throw err;
+      }
 
-        if (json && 'success' in json && json.success !== true) {
-          const errMsg =
-            (typeof json.message === 'string' && json.message.trim()) ||
-            (typeof json.error === 'string' && json.error.trim()) ||
-            'Permintaan ke server FOTOWE gagal.';
-          const err = Object.assign(new Error(errMsg), { status: res.status || 400 });
-          throw err;
-        }
+      if (json && 'success' in json && json.success !== true) {
+        const errMsg =
+          (typeof json.message === 'string' && json.message.trim()) ||
+          (typeof json.error === 'string' && json.error.trim()) ||
+          'Permintaan ke server FOTOWE gagal.';
+        const err = Object.assign(new Error(errMsg), { status: res.status || 400 });
+        throw err;
+      }
 
-        // Guard against unexpected HTML 200 fallback pages when another API path exists
-        if (json === null && text.trim().startsWith('<') && hasNext) {
-          lastError = new Error('Respons server FOTOWE tidak valid.');
-          continue;
-        }
+      // Guard against unexpected HTML 200 fallback pages when another API path exists
+      if (json === null && text.trim().startsWith('<') && hasNext) {
+        lastError = new Error('Respons server FOTOWE tidak valid.');
+        continue;
+      }
 
-        return { res, json };
-      } catch (err: any) {
-        const isHttpAppError = typeof err?.status === 'number' && err.status !== 404 && err.status !== 405;
-        if (isHttpAppError) {
-          throw err;
-        }
-        lastError = err instanceof Error ? err : new Error('Tidak dapat terhubung ke server FOTOWE.');
-        if (!hasNext) {
-          throw new Error(
-            formatFotoweError(
-              lastError,
-              'Tidak dapat terhubung ke server FOTOWE. Periksa koneksi internet Anda lalu coba lagi.'
-            )
-          );
-        }
+      return { res, json };
+    } catch (err: any) {
+      const isHttpAppError = typeof err?.status === 'number' && err.status !== 404 && err.status !== 405;
+      if (isHttpAppError) {
+        throw err;
+      }
+      lastError = err instanceof Error ? err : new Error('Tidak dapat terhubung ke server FOTOWE.');
+      if (!hasNext) {
+        throw new Error(
+          formatFotoweError(
+            lastError,
+            'Tidak dapat terhubung ke server FOTOWE. Periksa koneksi internet Anda lalu coba lagi.'
+          )
+        );
       }
     }
-
-    throw new Error(
-      formatFotoweError(
-        lastError,
-        'Tidak dapat terhubung ke server FOTOWE. Periksa koneksi internet Anda lalu coba lagi.'
-      )
-    );
-  };
-
-  if (!dedupKey) {
-    return execute();
   }
 
-  const flight = execute().finally(() => {
-    inFlightGetRequests.delete(dedupKey);
-  });
-  inFlightGetRequests.set(dedupKey, flight);
-  return flight;
+  throw new Error(
+    formatFotoweError(
+      lastError,
+      'Tidak dapat terhubung ke server FOTOWE. Periksa koneksi internet Anda lalu coba lagi.'
+    )
+  );
 }
 
 export interface FotoweSaveProjectPayload {
@@ -1135,95 +1083,36 @@ function pickValidProjectId(...candidates: any[]): string | number {
   return 0;
 }
 
-interface ProjectListCacheEntry {
-  data: FotoweProjectSummary[];
-  timestamp: number;
-}
-
-const projectListCache = new Map<string, ProjectListCacheEntry>();
-const inFlightListRequests = new Map<string, Promise<FotoweProjectSummary[]>>();
-
-function resolveListCacheKey(userOverride?: Partial<FotoweCurrentUser> | null): string {
-  const user = getCurrentFotoweUser(userOverride);
-  return `${(user.email || '').toLowerCase()}|${user.id || 0}`;
-}
-
-export function getCachedProjectList(
-  userOverride?: Partial<FotoweCurrentUser> | null
-): { items: FotoweProjectSummary[]; isFresh: boolean; timestamp: number } | null {
-  const key = resolveListCacheKey(userOverride);
-  const entry = projectListCache.get(key);
-  if (!entry) return null;
-  const age = Date.now() - entry.timestamp;
-  return {
-    items: entry.data,
-    isFresh: age < FOTOWE_LIST_CACHE_TTL_MS,
-    timestamp: entry.timestamp,
-  };
-}
-
-export function invalidateFotoweProjectListCache(): void {
-  projectListCache.clear();
-}
-
 export const fotoweApi = {
-  async listProjects(
-    userOverride?: Partial<FotoweCurrentUser> | null,
-    options?: { forceRefresh?: boolean }
-  ): Promise<FotoweProjectSummary[]> {
+  async listProjects(userOverride?: Partial<FotoweCurrentUser> | null): Promise<FotoweProjectSummary[]> {
     const user = getCurrentFotoweUser(userOverride);
-    const forceRefresh = Boolean(options?.forceRefresh);
-    const cacheKey = resolveListCacheKey(userOverride);
-
-    if (!forceRefresh) {
-      const cached = projectListCache.get(cacheKey);
-      if (cached && Date.now() - cached.timestamp < FOTOWE_LIST_CACHE_TTL_MS) {
-        return cached.data;
-      }
-    }
-
-    const flightKey = `${cacheKey}|${forceRefresh ? 'force' : 'normal'}`;
-    const existingFlight = inFlightListRequests.get(flightKey);
-    if (existingFlight) {
-      return existingFlight;
-    }
-
     const identityQuery = `email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
-    const requestPromise = (async () => {
-      const { json } = await fetchJsonWithFallback(
-        [
-          `${FOTOWE_API_BASE}/read.php?${identityQuery}`,
-          `${FOTOWE_API_BASE}/projects/read.php?${identityQuery}`,
-        ],
-        () => ({
-          method: 'GET',
-          cache: forceRefresh ? 'no-cache' : 'default',
-          headers: readHeaders(),
-        })
-      );
+    const { json } = await fetchJsonWithFallback(
+      [
+        `${FOTOWE_API_BASE}/project_list_light.php?${identityQuery}`,
+        `${FOTOWE_API_BASE}/read.php?${identityQuery}`,
+        `${FOTOWE_API_BASE}/projects/read.php?${identityQuery}`,
+      ],
+      () => ({
+        method: 'GET',
+        cache: 'no-store',
+        headers: authHeaders(undefined, user.email),
+      })
+    );
 
-      const rawList = Array.isArray(json)
-        ? json
-        : Array.isArray(json?.data)
-        ? json.data
-        : Array.isArray(json?.projects)
-        ? json.projects
-        : Array.isArray(json?.items)
-        ? json.items
-        : [];
+    const rawList = Array.isArray(json)
+      ? json
+      : Array.isArray(json?.data)
+      ? json.data
+      : Array.isArray(json?.projects)
+      ? json.projects
+      : Array.isArray(json?.items)
+      ? json.items
+      : [];
 
-      const normalized = rawList
-        .map((item: any) => normalizeProjectSummary(item, undefined, userOverride))
-        .filter((p: FotoweProjectSummary) => Boolean(p.id));
-
-      projectListCache.set(cacheKey, { data: normalized, timestamp: Date.now() });
-      return normalized;
-    })().finally(() => {
-      inFlightListRequests.delete(flightKey);
-    });
-
-    inFlightListRequests.set(flightKey, requestPromise);
-    return requestPromise;
+    return rawList
+      .map((item: any) => normalizeProjectSummary(item, undefined, userOverride))
+      .filter((p: FotoweProjectSummary) => Boolean(p.id));
   },
 
   async getProjectDetail(
@@ -1242,8 +1131,8 @@ export const fotoweApi = {
       ],
       () => ({
         method: 'GET',
-        cache: 'default',
-        headers: readHeaders(),
+        cache: 'no-store',
+        headers: authHeaders(undefined, user.email),
       })
     );
 
@@ -1395,7 +1284,6 @@ export const fotoweApi = {
             body: bodyStr,
           })
         );
-        invalidateFotoweProjectListCache();
         return normalizeProjectSummary(extractSavedRaw(json), json, userOverride);
       } catch (err) {
         throw err;
@@ -1434,11 +1322,9 @@ export const fotoweApi = {
             body: updateBody,
           })
         );
-        invalidateFotoweProjectListCache();
         return normalizeProjectSummary(extractSavedRaw(updated.json), updated.json, userOverride);
       }
 
-      invalidateFotoweProjectListCache();
       return normalizeProjectSummary(extractSavedRaw(json), json, userOverride);
     } catch (err: any) {
       // If an existing server project save fails on create.php, retry via update.php
@@ -1454,7 +1340,6 @@ export const fotoweApi = {
             body: bodyStr,
           })
         );
-        invalidateFotoweProjectListCache();
         return normalizeProjectSummary(extractSavedRaw(json), json, userOverride);
       }
       throw err;
@@ -1570,7 +1455,6 @@ export const fotoweApi = {
       shared_editors: hasServerShared ? serverProj.shared_editors : payload.shared_editors,
       permissions: hasServerPerms ? serverProj.permissions : payload.permissions,
     };
-    invalidateFotoweProjectListCache();
     return normalizeProjectSummary(mergedRaw, responseJson, userOverride);
   },
 
@@ -1630,7 +1514,6 @@ export const fotoweApi = {
       })
     );
 
-    invalidateFotoweProjectListCache();
     const inner = json?.project ?? json?.data ?? {};
     const resolvedId = pickValidProjectId(inner?.id, inner?.project_id, json?.id, json?.project_id, payload.id);
     return normalizeProjectSummary({
@@ -1694,7 +1577,6 @@ export const fotoweApi = {
       })
     );
 
-    invalidateFotoweProjectListCache();
     const raw = json?.project ?? json?.data ?? payload;
     return normalizeProjectSummary(raw);
   },
@@ -1719,7 +1601,6 @@ export const fotoweApi = {
         body: bodyStr,
       })
     );
-    invalidateFotoweProjectListCache();
   },
 
   async uploadPhoto(
@@ -1800,23 +1681,55 @@ export const fotoweApi = {
   },
 };
 
-// Shared in-memory Blob cache (capped) + in-flight deduplication so duplicated/reopened photos load once cleanly
-const MAX_REMOTE_BLOB_CACHE_ENTRIES = 160;
-const remoteBlobCache = new Map<string, Blob>();
-const inFlightPhotoBlobs = new Map<string, Promise<Blob | null>>();
+// Bounded LRU in-memory Blob caches to prevent memory bloat on multi-hundred-photo projects
+class BoundedBlobCache {
+  private readonly map = new Map<string, Blob>();
+  private totalBytes = 0;
 
-function cachePhotoBlobEntry(key: string, blob: Blob) {
-  if (!key || !blob) return;
-  if (remoteBlobCache.has(key)) {
-    remoteBlobCache.delete(key);
+  constructor(private readonly maxEntries: number, private readonly maxBytes: number) {}
+
+  get(key: string): Blob | undefined {
+    const val = this.map.get(key);
+    if (!val) return undefined;
+    // Refresh LRU order
+    this.map.delete(key);
+    this.map.set(key, val);
+    return val;
   }
-  remoteBlobCache.set(key, blob);
-  while (remoteBlobCache.size > MAX_REMOTE_BLOB_CACHE_ENTRIES) {
-    const oldestKey = remoteBlobCache.keys().next().value;
-    if (!oldestKey) break;
-    remoteBlobCache.delete(oldestKey);
+
+  set(key: string, blob: Blob): void {
+    if (!key || !blob || blob.size <= 0) return;
+    if (blob.size > this.maxBytes * 0.5) return;
+
+    const existing = this.map.get(key);
+    if (existing) {
+      this.totalBytes -= existing.size;
+      this.map.delete(key);
+    }
+
+    while (
+      this.map.size >= this.maxEntries ||
+      (this.map.size > 0 && this.totalBytes + blob.size > this.maxBytes)
+    ) {
+      const oldestKey = this.map.keys().next().value;
+      if (!oldestKey) break;
+      const oldestBlob = this.map.get(oldestKey);
+      if (oldestBlob) this.totalBytes -= oldestBlob.size;
+      this.map.delete(oldestKey);
+    }
+
+    this.map.set(key, blob);
+    this.totalBytes += blob.size;
+  }
+
+  clear(): void {
+    this.map.clear();
+    this.totalBytes = 0;
   }
 }
+
+const previewBlobCache = new BoundedBlobCache(100, 12 * 1024 * 1024); // Maks 100 preview (~12 MB)
+const fullResBlobCache = new BoundedBlobCache(20, 36 * 1024 * 1024); // Maks 20 full-res aktif (~36 MB)
 
 export async function fetchPhotoBlobCorsSafe(urls: {
   corsUrl?: string | null;
@@ -1824,69 +1737,190 @@ export async function fetchPhotoBlobCorsSafe(urls: {
   photoId?: number | null;
 }): Promise<Blob | null> {
   const candidates: string[] = [];
-  if (urls.corsUrl) candidates.push(stripCacheBusterParam(urls.corsUrl));
+  const pushOrig = (raw?: string | null) => {
+    const orig = unwrapFotoweOriginalUrl(raw);
+    if (orig && !candidates.includes(orig)) {
+      candidates.push(orig);
+    }
+  };
+
+  pushOrig(urls.corsUrl);
   if (urls.photoId) {
     const proxyUrl = buildApiUrl(`/fotowe/file.php?id=${encodeURIComponent(String(urls.photoId))}`);
     if (!candidates.includes(proxyUrl)) candidates.push(proxyUrl);
   }
-  if (urls.photoUrl) {
-    const cleanPhotoUrl = stripCacheBusterParam(urls.photoUrl);
-    if (!candidates.includes(cleanPhotoUrl)) {
-      candidates.push(cleanPhotoUrl);
+  pushOrig(urls.photoUrl);
+
+  const token = getActiveToken();
+  const userEmail = getCurrentFotoweUser().email;
+
+  for (const url of candidates) {
+    const cached = fullResBlobCache.get(url);
+    if (cached) return cached;
+
+    try {
+      const isApiProxy = url.includes('/api/fotowe/');
+      const reqHeaders: Record<string, string> = {};
+      if (isApiProxy && token) reqHeaders.Authorization = `Bearer ${token}`;
+      if (isApiProxy && userEmail) reqHeaders['X-Admin-Email'] = userEmail;
+      const res = await fetch(url, {
+        method: 'GET',
+        mode: 'cors',
+        cache: isApiProxy ? 'no-store' : 'default',
+        headers: Object.keys(reqHeaders).length > 0 ? reqHeaders : undefined,
+      });
+      if (res.ok) {
+        const blob = await res.blob();
+        if (blob && blob.size > 0) {
+          fullResBlobCache.set(url, blob);
+          const origPhotoUrl = unwrapFotoweOriginalUrl(urls.photoUrl);
+          if (origPhotoUrl) fullResBlobCache.set(origPhotoUrl, blob);
+          return blob;
+        }
+      }
+    } catch {
+      // Try next URL candidate
     }
   }
 
+  return null;
+}
+
+export async function fetchPhotoPreviewBlobCorsSafe(urls: {
+  previewUrl?: string | null;
+  corsUrl?: string | null;
+  photoUrl?: string | null;
+  photoId?: number | null;
+  width?: number;
+  quality?: number;
+}): Promise<Blob | null> {
+  const width = urls.width ?? 320;
+  const quality = urls.quality ?? 62;
+  const candidates: string[] = [];
+
+  const pushPreview = (raw?: string | null) => {
+    const p = buildFotowePreviewUrl(raw, width, quality);
+    if (p && !candidates.includes(p)) candidates.push(p);
+  };
+
+  pushPreview(urls.previewUrl);
+  pushPreview(urls.corsUrl);
+  pushPreview(urls.photoUrl);
+  if (urls.photoId) {
+    const fileUrl = buildApiUrl(`/fotowe/file.php?id=${encodeURIComponent(String(urls.photoId))}`);
+    pushPreview(fileUrl);
+  }
+
   const token = getActiveToken();
+  const userEmail = getCurrentFotoweUser().email;
 
   for (const url of candidates) {
-    const cached = remoteBlobCache.get(url);
+    const cached = previewBlobCache.get(url);
     if (cached) return cached;
 
-    let inFlight = inFlightPhotoBlobs.get(url);
-    if (!inFlight) {
-      inFlight = enqueuePhotoFetch(async () => {
-        const rechecked = remoteBlobCache.get(url);
-        if (rechecked) return rechecked;
-        try {
-          const needsBearerAuth = Boolean(token && url.includes('/api/fotowe/file.php'));
-          const res = await fetchWithTimeout(
-            url,
-            {
-              method: 'GET',
-              mode: 'cors',
-              cache: 'default',
-              headers: needsBearerAuth ? { Authorization: `Bearer ${token}` } : undefined,
-            },
-            DEFAULT_REQUEST_TIMEOUT_MS
-          );
-          if (res.ok) {
-            const blob = await res.blob();
-            if (blob && blob.size > 0) {
-              cachePhotoBlobEntry(url, blob);
-              if (urls.photoUrl) cachePhotoBlobEntry(stripCacheBusterParam(urls.photoUrl), blob);
-              return blob;
-            }
-          }
-        } catch {
-          // Try next URL candidate
-        }
-        return null;
-      }).finally(() => {
-        inFlightPhotoBlobs.delete(url);
+    try {
+      const isApiProxy = url.includes('/api/fotowe/');
+      const reqHeaders: Record<string, string> = {};
+      if (isApiProxy && token) reqHeaders.Authorization = `Bearer ${token}`;
+      if (isApiProxy && userEmail) reqHeaders['X-Admin-Email'] = userEmail;
+      const res = await fetch(url, {
+        method: 'GET',
+        mode: 'cors',
+        cache: 'default',
+        headers: Object.keys(reqHeaders).length > 0 ? reqHeaders : undefined,
       });
-      inFlightPhotoBlobs.set(url, inFlight);
+      if (res.ok) {
+        const blob = await res.blob();
+        if (blob && blob.size > 0) {
+          previewBlobCache.set(url, blob);
+          return blob;
+        }
+      }
+    } catch {
+      // Try next preview candidate
     }
-
-    const blob = await inFlight;
-    if (blob) return blob;
   }
 
   return null;
 }
 
 export function rememberPhotoBlob(url: string | null | undefined, blob: Blob) {
-  if (url && blob) {
-    cachePhotoBlobEntry(stripCacheBusterParam(url), blob);
+  if (!url || !blob || blob.size <= 0) return;
+  if (isFotowePreviewCacheUrl(url)) {
+    previewBlobCache.set(url, blob);
+  } else {
+    fullResBlobCache.set(url, blob);
+  }
+}
+
+export function clearFotoweBlobCaches(opts?: { fullResOnly?: boolean }) {
+  fullResBlobCache.clear();
+  if (!opts?.fullResOnly) {
+    previewBlobCache.clear();
+  }
+}
+
+export async function pruneFotoweLocalCaches(): Promise<void> {
+  pruneStorageCache(20, 150000);
+
+  // Hapus entry localStorage FOTOWE lama yang berisi base64 besar berulang
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (k.startsWith('fotowe_') && k !== 'fotowe_last_project_') {
+        const v = localStorage.getItem(k) || '';
+        if (v.length > 150000 || v.includes('data:image/')) {
+          localStorage.removeItem(k);
+        }
+      }
+    }
+  } catch {
+    // ignore storage access errors
+  }
+
+  // Bersihkan database IndexedDB cache lama yang kosong atau melebihi batas retensi
+  if (typeof indexedDB !== 'undefined' && typeof indexedDB.databases === 'function') {
+    try {
+      const dbs = await indexedDB.databases();
+      for (const dbInfo of dbs) {
+        const dbName = dbInfo?.name || '';
+        if (!dbName.startsWith('fotowe')) continue;
+        const db = await openDbIfExists(dbName);
+        if (!db) continue;
+        try {
+          const entries = await readAllEntriesFromStore(db);
+          if (entries.length === 0) {
+            db.close();
+            indexedDB.deleteDatabase(dbName);
+            continue;
+          }
+          // Batasi entri cache lokal lama maks 10 item terbaru; hapus yang kadaluwarsa (> 14 hari)
+          const now = Date.now();
+          const maxAgeMs = 14 * 24 * 60 * 60 * 1000;
+          const sorted = entries
+            .map((entry) => ({
+              entry,
+              ts: Number(entry.value?.saved ?? entry.value?.updated_at ?? 0) || 0,
+            }))
+            .sort((a, b) => b.ts - a.ts);
+
+          for (let idx = 0; idx < sorted.length; idx++) {
+            const { entry, ts } = sorted[idx];
+            const isExpired = ts > 0 && now - ts > maxAgeMs;
+            if (idx >= 10 || isExpired) {
+              await deleteEntryFromStore(db, entry.key);
+            }
+          }
+        } finally {
+          try {
+            db.close();
+          } catch {}
+        }
+      }
+    } catch {
+      // ignore IndexedDB inspection errors
+    }
   }
 }
 

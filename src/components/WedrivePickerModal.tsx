@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FolderOpen, Image as ImageIcon, Loader2, RefreshCw, Search, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { FolderOpen, Loader2, RefreshCw, X } from 'lucide-react';
 import {
   postWedriveAuthToFrame,
   syncWedriveSession,
@@ -8,8 +8,6 @@ import {
 } from '../utils/wedriveApi';
 import {
   buildFotowePreviewUrl,
-  fotoweApi,
-  FotoweWedriveBridgeItem,
   unwrapFotoweOriginalUrl,
 } from '../utils/fotoweApi';
 
@@ -17,11 +15,7 @@ export const WEDRIVE_PICKER_URL = `${WEDRIVE_INDEX_URL}?pick=fotowe`;
 export const WEDRIVE_SELECTED_PHOTO_KEY = 'wedrive_selected_photo';
 
 export interface WedriveSelectedPhoto {
-  wedrive_file_id?: string | number | null;
   url: string;
-  path?: string | null;
-  mirror_url?: string | null;
-  source_url?: string | null;
   cors_url?: string | null;
   thumb_url?: string | null;
   title: string;
@@ -72,7 +66,7 @@ function extractWedrivePhotoPayload(rawData: unknown): WedriveSelectedPhoto | nu
       }
     } else if (/^(https?:\/\/|\/|blob:|data:image\/)/i.test(trimmed)) {
       const url = normalizeWedriveUrl(trimmed);
-      return url ? { url, source_url: url, title: 'pas-foto.jpg' } : null;
+      return url ? { url, title: 'pas-foto.jpg' } : null;
     } else {
       return null;
     }
@@ -107,8 +101,7 @@ function extractWedrivePhotoPayload(rawData: unknown): WedriveSelectedPhoto | nu
     data;
 
   const rawPrimaryUrl = normalizeWedriveUrl(
-    candidate.mirror_url ??
-      candidate.full_url ??
+    candidate.full_url ??
       candidate.original_url ??
       candidate.file_url ??
       candidate.photo_url ??
@@ -117,7 +110,6 @@ function extractWedrivePhotoPayload(rawData: unknown): WedriveSelectedPhoto | nu
       candidate.url ??
       candidate.src ??
       candidate.path ??
-      data.mirror_url ??
       data.full_url ??
       data.file_url ??
       data.photo_url ??
@@ -130,36 +122,8 @@ function extractWedrivePhotoPayload(rawData: unknown): WedriveSelectedPhoto | nu
   const url = unwrapFotoweOriginalUrl(rawPrimaryUrl) || rawPrimaryUrl;
   if (!url) return null;
 
-  const rawWedriveFileId =
-    candidate.wedrive_file_id ??
-    candidate.file_id ??
-    candidate.id ??
-    data.wedrive_file_id ??
-    data.file_id ??
-    null;
-  const wedriveFileId =
-    rawWedriveFileId !== null && rawWedriveFileId !== undefined && String(rawWedriveFileId).trim() !== ''
-      ? rawWedriveFileId
-      : null;
-
-  const rawPath =
-    candidate.path ??
-    candidate.file_path ??
-    candidate.relative_path ??
-    data.path ??
-    data.file_path ??
-    null;
-  const path = typeof rawPath === 'string' && rawPath.trim() ? rawPath.trim() : null;
-
-  const rawMirrorUrl = normalizeWedriveUrl(candidate.mirror_url ?? data.mirror_url);
-  const mirrorUrl = rawMirrorUrl ? unwrapFotoweOriginalUrl(rawMirrorUrl) || rawMirrorUrl : null;
-  const rawSourceUrl = normalizeWedriveUrl(
-    candidate.source_url ?? candidate.original_url ?? data.source_url
-  );
-  const sourceUrl = (rawSourceUrl ? unwrapFotoweOriginalUrl(rawSourceUrl) || rawSourceUrl : '') || url;
-
   const rawCorsUrl = normalizeWedriveUrl(candidate.cors_url ?? data.cors_url);
-  const corsUrl = mirrorUrl || (rawCorsUrl ? unwrapFotoweOriginalUrl(rawCorsUrl) || rawCorsUrl : '') || url;
+  const corsUrl = (rawCorsUrl ? unwrapFotoweOriginalUrl(rawCorsUrl) || rawCorsUrl : '') || url;
   const rawThumb =
     normalizeWedriveUrl(
       candidate.preview_url ??
@@ -189,11 +153,7 @@ function extractWedrivePhotoPayload(rawData: unknown): WedriveSelectedPhoto | nu
       : undefined;
 
   return {
-    wedrive_file_id: wedriveFileId,
     url,
-    path,
-    mirror_url: mirrorUrl,
-    source_url: sourceUrl,
     cors_url: corsUrl,
     thumb_url: thumbUrl,
     title,
@@ -210,15 +170,10 @@ export const WedrivePickerModal: React.FC<WedrivePickerModalProps> = ({
   onSelectPhoto,
 }) => {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const [activeTab, setActiveTab] = useState<'bridge' | 'explorer'>('bridge');
   const [frameLoaded, setFrameLoaded] = useState(false);
   const [frameKey, setFrameKey] = useState(0);
   const [inserting, setInserting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [bridgePhotos, setBridgePhotos] = useState<FotoweWedriveBridgeItem[]>([]);
-  const [bridgeLoading, setBridgeLoading] = useState(false);
-  const [bridgeError, setBridgeError] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
   const processingSelectionRef = useRef(false);
 
   const pushAuth = useCallback(() => {
@@ -228,28 +183,6 @@ export const WedrivePickerModal: React.FC<WedrivePickerModalProps> = ({
       name: currentUser?.name,
     });
     postWedriveAuthToFrame(iframeRef.current?.contentWindow, session);
-  }, [currentUser?.id, currentUser?.email, currentUser?.name]);
-
-  const loadBridgePhotos = useCallback(async () => {
-    setBridgeLoading(true);
-    setBridgeError(null);
-    try {
-      const items = await fotoweApi.listWedrivePhotos({
-        id: currentUser?.id ? Number(currentUser.id) : undefined,
-        email: currentUser?.email,
-        name: currentUser?.name,
-        full_name: currentUser?.name,
-      });
-      setBridgePhotos(items);
-      if (!items.length) {
-        setActiveTab('explorer');
-      }
-    } catch {
-      setBridgeError('Gagal memuat daftar foto cepat. Membuka Explorer WEDRIVE…');
-      setActiveTab('explorer');
-    } finally {
-      setBridgeLoading(false);
-    }
   }, [currentUser?.id, currentUser?.email, currentUser?.name]);
 
   const handlePhotoPicked = useCallback(
@@ -270,35 +203,6 @@ export const WedrivePickerModal: React.FC<WedrivePickerModalProps> = ({
     [onSelectPhoto]
   );
 
-  const handleSelectBridgeItem = useCallback(
-    (item: FotoweWedriveBridgeItem) => {
-      const primaryUrl = unwrapFotoweOriginalUrl(item.mirror_url || item.url || item.source_url) || item.url;
-      void handlePhotoPicked({
-        wedrive_file_id: item.wedrive_file_id,
-        url: primaryUrl,
-        path: item.path ?? null,
-        mirror_url: item.mirror_url ?? null,
-        source_url: item.source_url || primaryUrl,
-        cors_url: item.mirror_url || item.cors_url || primaryUrl,
-        thumb_url: item.thumb_url || buildFotowePreviewUrl(primaryUrl, 320, 62),
-        title: item.title || 'pas-foto.jpg',
-        file_size: item.file_size,
-        mime_type: item.mime_type,
-      });
-    },
-    [handlePhotoPicked]
-  );
-
-  const filteredBridgePhotos = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return bridgePhotos;
-    return bridgePhotos.filter(
-      (item) =>
-        item.title.toLowerCase().includes(q) ||
-        String(item.path || '').toLowerCase().includes(q)
-    );
-  }, [bridgePhotos, searchQuery]);
-
   const consumeLocalStorageSelection = useCallback(() => {
     try {
       const raw = localStorage.getItem(WEDRIVE_SELECTED_PHOTO_KEY);
@@ -316,11 +220,8 @@ export const WedrivePickerModal: React.FC<WedrivePickerModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
 
-    setActiveTab('bridge');
     setFrameLoaded(false);
     setErrorMessage(null);
-    setBridgeError(null);
-    setSearchQuery('');
     setInserting(false);
     processingSelectionRef.current = false;
 
@@ -331,7 +232,6 @@ export const WedrivePickerModal: React.FC<WedrivePickerModalProps> = ({
     }
 
     pushAuth();
-    void loadBridgePhotos();
 
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== WEDRIVE_INDEX_ORIGIN && event.origin !== window.location.origin) {
@@ -401,7 +301,7 @@ export const WedrivePickerModal: React.FC<WedrivePickerModalProps> = ({
       window.removeEventListener('focus', onWindowFocus);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [isOpen, pushAuth, onClose, handlePhotoPicked, consumeLocalStorageSelection, loadBridgePhotos]);
+  }, [isOpen, pushAuth, onClose, handlePhotoPicked, consumeLocalStorageSelection]);
 
   if (!isOpen) return null;
 
@@ -418,7 +318,7 @@ export const WedrivePickerModal: React.FC<WedrivePickerModalProps> = ({
       }}
     >
       <div className="flex flex-col w-full max-w-[1220px] h-[90dvh] rounded-2xl bg-white shadow-2xl border border-[rgba(20,20,60,0.12)] overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-[rgba(20,20,60,0.08)] bg-[#fafafe]">
+        <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[rgba(20,20,60,0.08)] bg-[#fafafe]">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#2738ea]/10 text-[#2738ea]">
               <FolderOpen className="h-4 w-4" aria-hidden="true" />
@@ -429,54 +329,24 @@ export const WedrivePickerModal: React.FC<WedrivePickerModalProps> = ({
               </div>
               <div className="text-[11px] text-[#5d5f75] truncate">
                 {mode === 'editor'
-                  ? 'Pilih foto dari penyimpanan WEDRIVE untuk langsung ditautkan ke slot aktif.'
-                  : 'Telusuri aset pas foto yang tersinkron antara WEDRIVE dan FOTOWE.'}
+                  ? 'Pilih foto dari penyimpanan WEDRIVE untuk langsung dimasukkan ke slot aktif.'
+                  : 'Kelola dan telusuri pas foto langsung di penyimpanan WEDRIVE.'}
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <div className="flex items-center gap-2 shrink-0">
             {inserting && (
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2738ea] px-2.5 py-1 rounded-lg bg-[#2738ea]/10">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                 <span>Memuat foto...</span>
               </span>
             )}
-            <div className="inline-flex rounded-lg border border-[rgba(20,20,60,0.12)] bg-white p-0.5">
-              <button
-                type="button"
-                onClick={() => setActiveTab('bridge')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
-                  activeTab === 'bridge'
-                    ? 'bg-[#2738ea] text-white'
-                    : 'text-[#5d5f75] hover:text-[#1a1446]'
-                }`}
-              >
-                <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Foto WEDRIVE</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('explorer')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
-                  activeTab === 'explorer'
-                    ? 'bg-[#2738ea] text-white'
-                    : 'text-[#5d5f75] hover:text-[#1a1446]'
-                }`}
-              >
-                <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Explorer WEDRIVE</span>
-              </button>
-            </div>
             <button
               type="button"
               onClick={() => {
-                if (activeTab === 'bridge') {
-                  void loadBridgePhotos();
-                } else {
-                  setFrameLoaded(false);
-                  setFrameKey((k) => k + 1);
-                }
+                setFrameLoaded(false);
+                setFrameKey((k) => k + 1);
               }}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[rgba(20,20,60,0.12)] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1a1446] hover:bg-[#f2f3f9] transition-colors cursor-pointer"
               title="Muat ulang WEDRIVE"
@@ -509,107 +379,28 @@ export const WedrivePickerModal: React.FC<WedrivePickerModalProps> = ({
           </div>
         )}
 
-        {activeTab === 'bridge' ? (
-          <div className="flex flex-1 flex-col bg-[#f6f6f7] overflow-hidden">
-            <div className="flex items-center justify-between gap-3 px-4 py-2.5 border-b border-[rgba(20,20,60,0.08)] bg-white">
-              <div className="relative flex-1 max-w-md">
-                <Search className="h-3.5 w-3.5 text-[#5d5f75] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Cari nama file atau folder di WEDRIVE..."
-                  className="w-full rounded-lg border border-[rgba(20,20,60,0.14)] bg-[#fafafe] pl-8 pr-3 py-1.5 text-xs text-[#1a1446] placeholder:text-[#86889d] focus:outline-none focus:border-[#2738ea]"
-                />
-              </div>
-              <span className="text-[11px] font-medium text-[#5d5f75] shrink-0">
-                {bridgeLoading ? 'Memuat…' : `${filteredBridgePhotos.length} foto`}
-              </span>
+        <div className="relative flex-1 bg-[#f6f6f7] overflow-hidden">
+          {!frameLoaded && (
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#f6f6f7] text-[#5d5f75]">
+              <Loader2 className="h-6 w-6 animate-spin text-[#2738ea]" aria-hidden="true" />
+              <span className="text-xs font-medium">Menghubungkan ke WEDRIVE...</span>
             </div>
-
-            <div className="flex-1 overflow-y-auto p-4">
-              {bridgeLoading ? (
-                <div className="flex h-full flex-col items-center justify-center gap-2 text-[#5d5f75]">
-                  <Loader2 className="h-6 w-6 animate-spin text-[#2738ea]" aria-hidden="true" />
-                  <span className="text-xs font-medium">Memuat galeri foto WEDRIVE…</span>
-                </div>
-              ) : filteredBridgePhotos.length === 0 ? (
-                <div className="flex h-full flex-col items-center justify-center gap-3 text-center text-[#5d5f75]">
-                  <p className="text-xs font-medium">
-                    {bridgeError || 'Tidak ada foto ditemukan di tampilan cepat.'}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('explorer')}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#2738ea] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1f2ec7] transition-colors cursor-pointer"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Buka Explorer WEDRIVE</span>
-                  </button>
-                </div>
-              ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
-                  {filteredBridgePhotos.map((item) => {
-                    const thumbSrc =
-                      item.thumb_url || buildFotowePreviewUrl(item.mirror_url || item.url, 320, 62) || item.url;
-                    return (
-                      <button
-                        key={`${String(item.wedrive_file_id || '')}-${item.url}`}
-                        type="button"
-                        disabled={inserting}
-                        onClick={() => handleSelectBridgeItem(item)}
-                        className="group flex flex-col overflow-hidden rounded-xl border border-[rgba(20,20,60,0.1)] bg-white text-left transition-all hover:border-[#2738ea] hover:shadow-md disabled:opacity-60 cursor-pointer"
-                      >
-                        <div className="aspect-[3/4] w-full bg-[#eef1f7] overflow-hidden relative">
-                          <img
-                            src={thumbSrc}
-                            alt={item.title}
-                            loading="lazy"
-                            decoding="async"
-                            className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
-                          />
-                        </div>
-                        <div className="p-2 min-w-0 w-full">
-                          <div className="text-[11px] font-semibold text-[#1a1446] truncate">
-                            {item.title}
-                          </div>
-                          {item.path && (
-                            <div className="text-[10px] text-[#5d5f75] truncate mt-0.5">
-                              {item.path}
-                            </div>
-                          )}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-        ) : (
-          <div className="relative flex-1 bg-[#f6f6f7] overflow-hidden">
-            {!frameLoaded && (
-              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#f6f6f7] text-[#5d5f75]">
-                <Loader2 className="h-6 w-6 animate-spin text-[#2738ea]" aria-hidden="true" />
-                <span className="text-xs font-medium">Menghubungkan ke WEDRIVE...</span>
-              </div>
-            )}
-            <iframe
-              ref={iframeRef}
-              key={frameKey}
-              src={WEDRIVE_PICKER_URL}
-              title="WEDRIVE Galeri Pas Foto"
-              className="block w-full h-full border-0"
-              allow="clipboard-read; clipboard-write"
-              onLoad={() => {
-                setFrameLoaded(true);
-                pushAuth();
-                window.setTimeout(pushAuth, 250);
-                window.setTimeout(pushAuth, 800);
-              }}
-            />
-          </div>
-        )}
+          )}
+          <iframe
+            ref={iframeRef}
+            key={frameKey}
+            src={WEDRIVE_PICKER_URL}
+            title="WEDRIVE Galeri Pas Foto"
+            className="block w-full h-full border-0"
+            allow="clipboard-read; clipboard-write"
+            onLoad={() => {
+              setFrameLoaded(true);
+              pushAuth();
+              window.setTimeout(pushAuth, 250);
+              window.setTimeout(pushAuth, 800);
+            }}
+          />
+        </div>
       </div>
     </div>
   );
