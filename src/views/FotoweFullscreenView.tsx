@@ -19,6 +19,10 @@ import {
   clearOfflineProjectDraft,
   listOfflineProjectDrafts,
   getOfflineProjectDraft,
+  saveProjectToIndexedDb,
+  listProjectsFromIndexedDb,
+  getProjectFromIndexedDb,
+  deleteProjectFromIndexedDb,
   FotoweArtboardPayload,
   FotoweColorMode,
   FotowePermissionEntry,
@@ -461,7 +465,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     let lastAt = 0;
     let activeToastHideTimer = 0;
     let activeToastRemoveTimer = 0;
-    function toast(t: string, kind?: string) {
+    function toast(
+      t: string,
+      kind?: string,
+      actionLink?: { href: string; download: string; label: string }
+    ) {
       if (disposed || !t) return;
       const b = $('toasts');
       if (!b) return;
@@ -474,9 +482,23 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
       const d = document.createElement('div');
       d.className = 'toast' + (kind === 'err' ? ' err' : '');
-      d.textContent = t;
+      const span = document.createElement('span');
+      span.textContent = t;
+      d.appendChild(span);
+
+      if (actionLink && actionLink.href && !/^javascript:/i.test(actionLink.href)) {
+        const a = document.createElement('a');
+        a.href = actionLink.href;
+        a.download = actionLink.download;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = actionLink.label;
+        d.appendChild(a);
+      }
+
       b.appendChild(d);
 
+      const duration = actionLink ? 9000 : 2800;
       activeToastHideTimer = safeSetTimeout(() => {
         activeToastHideTimer = 0;
         d.classList.add('out');
@@ -484,7 +506,25 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           activeToastRemoveTimer = 0;
           if (d.parentNode === b) d.remove();
         }, 220);
-      }, 2800);
+      }, duration);
+    }
+    function showBackupDownloadLink(url: string, filename: string, message: string) {
+      if (disposed || !url || /^javascript:/i.test(url)) return;
+      const msgEl = $('msg');
+      if (msgEl) {
+        msgEl.innerHTML = '';
+        const txt = document.createElement('span');
+        txt.textContent = `${message} `;
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = `Unduh ${filename}`;
+        msgEl.appendChild(txt);
+        msgEl.appendChild(a);
+      }
+      toast(message, '', { href: url, download: filename, label: 'Unduh ZIP' });
     }
     function say(t: string) {
       const m = $('msg');
@@ -1562,10 +1602,86 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       const a = document.createElement('a');
       a.href = url;
       a.download = name;
+      a.rel = 'noopener';
       root.appendChild(a);
       a.click();
       a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      window.setTimeout(() => URL.revokeObjectURL(url), 8000);
+    }
+
+    function triggerUrlDownload(url: string, filename: string) {
+      if (!url || /^javascript:/i.test(url)) return;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      root.appendChild(a);
+      a.click();
+      a.remove();
+    }
+
+    function zip(fs: Array<{ name: string; data: Uint8Array }>): Uint8Array {
+      const ch: Uint8Array[] = [];
+      const cen: Uint8Array[] = [];
+      let off = 0;
+      const d = new Date();
+      const dt = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+      const dd = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+      const enc = new TextEncoder();
+
+      fs.forEach((f) => {
+        const nm = enc.encode(f.name);
+        const c = crc(f.data);
+        const n = f.data.length;
+        const h = new Uint8Array(30 + nm.length);
+        const v = new DataView(h.buffer);
+        v.setUint32(0, 0x04034b50, true);
+        v.setUint16(4, 20, true);
+        v.setUint16(6, 0x0800, true);
+        v.setUint16(10, dt, true);
+        v.setUint16(12, dd, true);
+        v.setUint32(14, c, true);
+        v.setUint32(18, n, true);
+        v.setUint32(22, n, true);
+        v.setUint16(26, nm.length, true);
+        h.set(nm, 30);
+        ch.push(h, f.data);
+
+        const e = new Uint8Array(46 + nm.length);
+        const w = new DataView(e.buffer);
+        w.setUint32(0, 0x02014b50, true);
+        w.setUint16(4, 20, true);
+        w.setUint16(6, 20, true);
+        w.setUint16(8, 0x0800, true);
+        w.setUint16(12, dt, true);
+        w.setUint16(14, dd, true);
+        w.setUint32(16, c, true);
+        w.setUint32(20, n, true);
+        w.setUint32(24, n, true);
+        w.setUint16(28, nm.length, true);
+        w.setUint32(42, off, true);
+        e.set(nm, 46);
+        cen.push(e);
+        off += h.length + n;
+      });
+
+      const cs = cen.reduce((a, b) => a + b.length, 0);
+      const end = new Uint8Array(22);
+      const x = new DataView(end.buffer);
+      x.setUint32(0, 0x06054b50, true);
+      x.setUint16(8, fs.length, true);
+      x.setUint16(10, fs.length, true);
+      x.setUint32(12, cs, true);
+      x.setUint32(16, off, true);
+      const all = ch.concat(cen, [end]);
+      const o = new Uint8Array(all.reduce((a, b) => a + b.length, 0));
+      let p = 0;
+      all.forEach((a) => {
+        o.set(a, p);
+        p += a.length;
+      });
+      return o;
     }
 
     function uint8ArrayToDataUrl(bytes: Uint8Array, mime = 'image/png'): Promise<string> {
@@ -1596,40 +1712,86 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           saveFile(fname(ab), d, 'image/png');
           toast('PNG berhasil diekspor.');
         } else {
-          const files: Array<{ filename: string; data_url: string }> = [];
+          const rawFiles: Array<{ name: string; data: Uint8Array }> = [];
+          const apiFiles: Array<{ filename: string; data_url: string }> = [];
           const used: Record<string, number> = {};
           const bs = proj.artboards;
+          const MAX_SERVER_ZIP_BYTES = 14 * 1024 * 1024;
+          let estimatedWireBytes = 512;
+
           for (let i = 0; i < bs.length; i++) {
             if (disposed) return;
             setExportButtonsBusy({
               target: 'dla',
-              text: `Render ${i + 1}/${bs.length}…`,
+              text: `Render ${i + 1}/${bs.length}`,
             });
             toast(`Merender artboard ${i + 1} / ${bs.length} secara berurutan…`);
             let n = fname(bs[i]);
             used[n] = (used[n] || 0) + 1;
             if (used[n] > 1) n = n.replace(/\.png$/, `-${used[n]}.png`);
             const pngBytes = await rend(bs[i]);
-            const dataUrl = await uint8ArrayToDataUrl(pngBytes, 'image/png');
-            files.push({ filename: n, data_url: dataUrl });
+            rawFiles.push({ name: n, data: pngBytes });
+
+            const approxDataUrlBytes = Math.ceil((pngBytes.length * 4) / 3) + 64;
+            if (estimatedWireBytes + approxDataUrlBytes <= MAX_SERVER_ZIP_BYTES) {
+              const dataUrl = await uint8ArrayToDataUrl(pngBytes, 'image/png');
+              estimatedWireBytes += dataUrl.length + n.length + 64;
+              if (estimatedWireBytes <= MAX_SERVER_ZIP_BYTES) {
+                apiFiles.push({ filename: n, data_url: dataUrl });
+              }
+            } else {
+              estimatedWireBytes += approxDataUrlBytes;
+            }
             await new Promise((r) => safeSetTimeout(() => r(undefined), 0));
           }
 
           if (disposed) return;
           setExportButtonsBusy({
             target: 'dla',
-            text: 'Membuat ZIP…',
+            text: 'Mengemas ZIP…',
           });
-          toast('Mengemas file ZIP di server…');
-          const zipBlob = await fotoweApi.exportZip({
-            projectName: proj.name,
-            files,
-            userOverride: resolveCurrentUser(),
-          });
-          if (disposed) return;
-          saveFile(`${slug(proj.name)}.zip`, zipBlob, 'application/zip');
-          clearFotoweBlobCaches({ fullResOnly: true });
-          toast(`ZIP berisi ${files.length} artboard berhasil diunduh.`);
+          toast('Mengemas ZIP…');
+
+          const zipFilename = `${slug(proj.name)}.zip`;
+          const canSendToServer =
+            apiFiles.length === rawFiles.length && estimatedWireBytes <= MAX_SERVER_ZIP_BYTES;
+
+          if (!canSendToServer) {
+            const clientZipBytes = zip(rawFiles);
+            if (disposed) return;
+            saveFile(zipFilename, clientZipBytes, 'application/zip');
+            toast(
+              `Payload > 14 MB: ZIP berisi ${rawFiles.length} artboard dikemas di perangkat & diunduh.`
+            );
+          } else {
+            try {
+              const serverRes = await fotoweApi.exportZip({
+                projectName: proj.name,
+                files: apiFiles,
+                userOverride: resolveCurrentUser(),
+              });
+              if (disposed) return;
+              if (serverRes.kind === 'url') {
+                const targetFile = serverRes.filename || zipFilename;
+                triggerUrlDownload(serverRes.downloadUrl, targetFile);
+                showBackupDownloadLink(
+                  serverRes.downloadUrl,
+                  targetFile,
+                  `ZIP berisi ${rawFiles.length} artboard siap diunduh.`
+                );
+              } else {
+                saveFile(zipFilename, serverRes.blob, 'application/zip');
+                toast(`ZIP berisi ${rawFiles.length} artboard berhasil diunduh.`);
+              }
+            } catch {
+              if (disposed) return;
+              const fallbackZipBytes = zip(rawFiles);
+              saveFile(zipFilename, fallbackZipBytes, 'application/zip');
+              toast(
+                `ZIP berisi ${rawFiles.length} artboard berhasil dikemas di perangkat & diunduh.`
+              );
+            }
+          }
         }
       } catch (e: any) {
         if (!disposed) {
@@ -1643,6 +1805,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           );
         }
       } finally {
+        clearFotoweBlobCaches({ fullResOnly: true });
         setExportButtonsBusy(null);
       }
     }
@@ -1661,7 +1824,12 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         d = await rend(ab);
       } catch (e: any) {
         if (!disposed) {
-          toast(formatFotoweError(e, 'Gagal menyiapkan halaman cetak.'), 'err');
+          toast(
+            e && e.message === 'cors_tainted'
+              ? 'Gambar tidak dapat dicetak karena pembatasan CORS. Coba muat ulang foto.'
+              : formatFotoweError(e, 'Gagal menyiapkan halaman cetak.'),
+            'err'
+          );
         }
         setExportButtonsBusy(null);
         return;
@@ -1684,7 +1852,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       portal.id = 'fotowe-print-portal';
       const img = document.createElement('img');
       img.src = imgUrl;
-      img.style.cssText = `display:block;width:${p.w}mm;height:${p.h}mm;margin:0;padding:0`;
+      img.style.cssText = `display:block;width:${p.w}mm;height:${p.h}mm;max-height:100vh;page-break-after:avoid;margin:0;padding:0`;
       portal.appendChild(img);
       document.body.appendChild(portal);
       document.body.classList.add('fotowe-printing');
@@ -2475,7 +2643,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       );
       clearOfflineProjectDraft(scopeIdentityRef.current, prevLocalId);
       clearOfflineProjectDraft(scopeIdentityRef.current, persistedId);
-      if (persistedId && persistedId !== prevLocalId) {
+      if (prevLocalId && prevLocalId !== persistedId) {
+        void deleteProjectFromIndexedDb(scopeIdentityRef.current, prevLocalId);
         plist = plist.filter((item) => String(item.id) !== String(prevLocalId));
         dirtyProjects.delete(prevLocalId);
         targetProj.id = persistedId;
@@ -2554,9 +2723,19 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           syncAb();
           const prevLocalId = targetProj.id;
 
-          busy = 'Menyimpan…';
+          busy = 'Menyimpan ke IndexedDB…';
           setSaveBarLoading(true);
           status();
+
+          // 1. Simpan snapshot ke IndexedDB terlebih dahulu agar aman sebelum sinkron server
+          const idbSnapshot = buildOfflineSnapshot(targetProj);
+          const savedToIdb = await saveProjectToIndexedDb(scopeIdentityRef.current, idbSnapshot);
+          const preSyncSig = sig();
+
+          if (!disposed && proj === targetProj) {
+            busy = 'Menyinkronkan…';
+            status();
+          }
 
           try {
             const payload = await buildSavePayload(targetProj);
@@ -2564,6 +2743,12 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             const postUploadSig = sig();
             const resSummary = await fotoweApi.saveProject(payload, resolveCurrentUser());
             applySavedProjectResult(targetProj, prevLocalId, resSummary);
+            // Perbarui cache IndexedDB dengan ID server yang tersinkron
+            void saveProjectToIndexedDb(scopeIdentityRef.current, {
+              ...buildOfflineSnapshot(targetProj),
+              isRemotePersisted: true,
+              synced_at: Date.now(),
+            });
             lastSucceeded = true;
 
             if (!disposed && proj && proj === targetProj) {
@@ -2576,41 +2761,45 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               setSaveBarLoading(false);
               status();
               if (manual && !opts?.suppressToast && !trailingSaveRequested) {
-                toast('Tersimpan di Cloud.');
+                toast('Tersimpan di IndexedDB & Cloud.');
               }
             }
           } catch (err: any) {
             lastSucceeded = false;
-            if (isOfflineOrNetworkError(err)) {
-              const offlineSnapshot = buildOfflineSnapshot(targetProj);
-              const savedLocally = saveOfflineProjectDraft(
-                scopeIdentityRef.current,
-                targetProj.id,
-                offlineSnapshot
+            const savedOfflineFallback = saveOfflineProjectDraft(
+              scopeIdentityRef.current,
+              targetProj.id,
+              idbSnapshot
+            );
+            const hasLocalSaved = savedToIdb || savedOfflineFallback;
+
+            if (isOfflineOrNetworkError(err) && hasLocalSaved) {
+              const offlineSummary = buildSummaryFromProj(
+                targetProj,
+                idbSnapshot.saved || Date.now()
               );
-              if (savedLocally) {
-                const offlineSummary = buildSummaryFromProj(
-                  targetProj,
-                  offlineSnapshot.saved || Date.now()
-                );
-                upsertSummary(offlineSummary);
-                if (!disposed && proj && proj === targetProj) {
-                  busy = '';
-                  localSavedSig = sig();
+              upsertSummary(offlineSummary);
+              if (!disposed && proj && proj === targetProj) {
+                busy = '';
+                if (sig() === preSyncSig) {
+                  localSavedSig = preSyncSig;
                   hasUnsavedChanges = false;
-                  setSaveBarLoading(false);
-                  status();
-                  if (manual && !opts?.suppressToast && !trailingSaveRequested) {
-                    toast('Offline: project disimpan sementara di penyimpanan lokal.');
-                  }
                 }
-                continue;
+                setSaveBarLoading(false);
+                status();
+                if (manual && !opts?.suppressToast && !trailingSaveRequested) {
+                  toast('Offline/Timeout: project disimpan di IndexedDB lokal.');
+                }
               }
+              continue;
             }
 
+            if (hasLocalSaved && !disposed && proj && proj === targetProj && sig() === preSyncSig) {
+              localSavedSig = preSyncSig;
+            }
             const errMsg = formatFotoweError(
               err,
-              'Gagal menyimpan project ke server. Periksa koneksi Anda lalu coba lagi.'
+              'Gagal menyinkronkan ke server. Salinan tersimpan aman di IndexedDB.'
             );
             if (!disposed) {
               busy = '';
@@ -3012,21 +3201,38 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       };
     }
 
-    function mergeWithOfflineDrafts(baseList: FotoweProjectSummary[]): FotoweProjectSummary[] {
-      const drafts = listOfflineProjectDrafts(scopeIdentityRef.current);
-      if (!drafts.length) return baseList;
+    async function mergeWithOfflineDrafts(
+      baseList: FotoweProjectSummary[]
+    ): Promise<FotoweProjectSummary[]> {
+      const cu = resolveCurrentUser();
+      const [idbProjects, lsDrafts] = await Promise.all([
+        listProjectsFromIndexedDb(scopeIdentityRef.current, cu).catch(() => []),
+        Promise.resolve(listOfflineProjectDrafts(scopeIdentityRef.current)),
+      ]);
       const merged = new Map<string, FotoweProjectSummary>();
       baseList.forEach((item) => {
         if (item && item.id) merged.set(String(item.id), item);
       });
-      drafts.forEach((draft) => {
+      const applyLocal = (draft: FotoweProjectSummary) => {
+        if (!draft || !draft.id) return;
         const key = String(draft.id);
         const existing = merged.get(key);
         if (!existing || draft.saved > existing.saved) {
           merged.set(key, draft);
         }
-      });
+      };
+      idbProjects.forEach(applyLocal);
+      lsDrafts.forEach(applyLocal);
       return Array.from(merged.values()).sort((a, b) => b.saved - a.saved);
+    }
+
+    async function loadLocalDetailFallback(id: string): Promise<FotoweProjectDetail | null> {
+      const cu = resolveCurrentUser();
+      const idbDetail = await getProjectFromIndexedDb(scopeIdentityRef.current, id, cu).catch(
+        () => null
+      );
+      if (idbDetail) return idbDetail;
+      return getOfflineProjectDraft(scopeIdentityRef.current, id);
     }
 
     async function openProject(id: string): Promise<void> {
@@ -3041,7 +3247,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         let openedFromOffline = false;
 
         if (String(id).startsWith('ftw_')) {
-          const localOnlyDraft = getOfflineProjectDraft(scopeIdentityRef.current, id);
+          const localOnlyDraft = await loadLocalDetailFallback(id);
           if (localOnlyDraft) {
             detail = localOnlyDraft;
             openedFromOffline = true;
@@ -3053,7 +3259,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             detail = await fotoweApi.getProjectDetail(id, resolveCurrentUser());
           } catch (err: any) {
             if (isOfflineOrNetworkError(err)) {
-              const fallbackDraft = getOfflineProjectDraft(scopeIdentityRef.current, id);
+              const fallbackDraft = await loadLocalDetailFallback(id);
               if (fallbackDraft) {
                 detail = fallbackDraft;
                 openedFromOffline = true;
@@ -3080,7 +3286,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         persistLastActiveProjectId(dbProjectId);
         useAb(0);
 
-        if (window.location.hash.slice(1) === 'editor') route();
+        if (parseFotoweHash().isEditor) route();
         else window.location.hash = 'editor';
 
         $('editor').classList.toggle('gray', hydrated.colorMode === 'grayscale');
@@ -3102,7 +3308,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         kick();
 
         if (openedFromOffline) {
-          toast('Project dibuka dari penyimpanan lokal (offline).');
+          toast('Project dibuka dari IndexedDB lokal.');
         } else if (missingCount > 0) {
           toast(`${missingCount} foto pada project ini tidak dapat dimuat dari server.`, 'err');
         } else if (!canModify()) {
@@ -3134,19 +3340,23 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       try {
         const list = await fotoweApi.listProjects(resolveCurrentUser());
         if (disposed) return;
-        plist = mergeWithOfflineDrafts(list);
+        plist = await mergeWithOfflineDrafts(list);
+        if (disposed) return;
         isLoadingList = false;
         listError = '';
       } catch (err: any) {
         if (disposed) return;
         isLoadingList = false;
         if (isOfflineOrNetworkError(err)) {
-          plist = mergeWithOfflineDrafts(plist);
+          plist = await mergeWithOfflineDrafts(plist);
+          if (disposed) return;
         }
-        listError = formatFotoweError(
-          err,
-          'Tidak dapat terhubung ke server FOTOWE. Periksa koneksi internet Anda lalu coba lagi.'
-        );
+        listError = plist.length
+          ? ''
+          : formatFotoweError(
+              err,
+              'Tidak dapat terhubung ke server FOTOWE. Periksa koneksi internet Anda lalu coba lagi.'
+            );
       } finally {
         isRefreshingList = false;
         if (!disposed) renderProjects();
@@ -3377,6 +3587,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               ok: () => {
                 if (String(r.id).startsWith('ftw_')) {
                   clearOfflineProjectDraft(scopeIdentityRef.current, r.id);
+                  void deleteProjectFromIndexedDb(scopeIdentityRef.current, r.id);
                   dirtyProjects.delete(String(r.id));
                   plist = plist.filter((x) => String(x.id) !== String(r.id));
                   if (proj && String(proj.id) === String(r.id)) {
@@ -3396,6 +3607,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
                   .then(() => {
                     if (disposed) return;
                     clearOfflineProjectDraft(scopeIdentityRef.current, r.id);
+                    void deleteProjectFromIndexedDb(scopeIdentityRef.current, r.id);
                     dirtyProjects.delete(String(r.id));
                     plist = plist.filter((x) => String(x.id) !== String(r.id));
                     if (proj && String(proj.id) === String(r.id)) {
@@ -3610,7 +3822,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           useAb(0);
           savedSig = null;
           localSavedSig = null;
-          if (window.location.hash.slice(1) === 'editor') route();
+          if (parseFotoweHash().isEditor) route();
           else window.location.hash = 'editor';
         },
       });
@@ -4135,12 +4347,50 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       setGalleryOpen(false);
     };
 
-    /* ---- Internal FOTOWE Sub-Routing (Home <-> Editor) ---- */
+    /* ---- Internal FOTOWE Sub-Routing (Home <-> Editor / #editor#export) ---- */
+    function parseFotoweHash(rawHash = window.location.hash): {
+      isEditor: boolean;
+      focusExport: boolean;
+    } {
+      const clean = String(rawHash || '').replace(/^#/, '').toLowerCase();
+      const parts = clean.split('#').filter(Boolean);
+      return {
+        isEditor: parts.includes('editor') || parts.includes('export'),
+        focusExport: parts.includes('export'),
+      };
+    }
+
+    function focusExportPanel() {
+      if (disposed) return;
+      const panel = $('exportPanel');
+      if (!panel) return;
+      panel.classList.remove('export-focus');
+      void panel.offsetWidth;
+      panel.classList.add('export-focus');
+      if (typeof panel.scrollIntoView === 'function') {
+        panel.scrollIntoView({ behavior: RM ? 'auto' : 'smooth', block: 'center' });
+      }
+      const focusTarget =
+        !($('dl') as HTMLButtonElement).disabled
+          ? ($('dl') as HTMLButtonElement)
+          : !($('dla') as HTMLButtonElement).disabled
+          ? ($('dla') as HTMLButtonElement)
+          : ($('pr') as HTMLButtonElement);
+      if (focusTarget && typeof focusTarget.focus === 'function') {
+        try {
+          focusTarget.focus({ preventScroll: true });
+        } catch {}
+      }
+      safeSetTimeout(() => {
+        if (!disposed) panel.classList.remove('export-focus');
+      }, 2200);
+    }
+
     function route() {
       if (disposed) return;
       if (!/^\/aplikasi\/fotowe/i.test(window.location.pathname)) return;
-      const h = window.location.hash.slice(1);
-      if (h === 'editor' && proj) {
+      const { isEditor, focusExport } = parseFotoweHash();
+      if (isEditor && proj) {
         if (st.a >= cur().n) st.a = 0;
         swap('editor', 'home');
         $('editor').classList.toggle('gray', proj.colorMode === 'grayscale');
@@ -4148,6 +4398,9 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         ui();
         renderStrip();
         say('');
+        if (focusExport) {
+          safeSetTimeout(focusExportPanel, 80);
+        }
       } else {
         if (proj) {
           if (canModify() && (!proj.isRemotePersisted || savedSig !== sig())) {
@@ -4252,7 +4505,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       await refreshList({ silent: false });
       if (disposed) return;
 
-      if (window.location.hash.slice(1) === 'editor') {
+      const { isEditor, focusExport } = parseFotoweHash();
+      if (isEditor) {
         const validProjects = plist.filter((p) => !isEmptyUntitledProject(p));
         if (validProjects.length) {
           const lastId = readLastActiveProjectId();
@@ -4260,6 +4514,38 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             (lastId && validProjects.find((p) => String(p.id) === lastId)) ||
             validProjects[0];
           return openProject(target.id);
+        }
+        if (focusExport) {
+          const me = getStoredUser();
+          ab = null;
+          activeProjectId = 0;
+          proj = {
+            id: uid(),
+            name: 'Project Pas Foto',
+            dpi: 300,
+            colorMode: 'rgb',
+            active: 0,
+            artboards: [newAb('Artboard 1', '4R', hsz)],
+            ownerUserId: me?.id ? Number(me.id) : undefined,
+            ownerName: me?.name || me?.email || 'Anda',
+            ownerEmail: me?.email || '',
+            isOwner: true,
+            isEditor: false,
+            canEdit: true,
+            isReadOnly: false,
+            canDelete: true,
+            canManagePermissions: true,
+            accessRole: 'owner',
+            visibility: 'workspace',
+            sharedEditors: [],
+            permissions: [],
+            isRemotePersisted: false,
+          };
+          useAb(0);
+          savedSig = null;
+          localSavedSig = null;
+          route();
+          return;
         }
         window.location.hash = 'home';
       }
@@ -4495,8 +4781,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
                 </button>
                 <span />
               </div>
-              <div className="lbl">Export</div>
-              <div className="row">
+              <div className="lbl" id="exportPanelLbl">Export</div>
+              <div className="row" id="exportPanel">
                 <button type="button" className="pill" id="dl">
                   Download PNG
                 </button>

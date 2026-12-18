@@ -1089,6 +1089,8 @@ export const fotoweApi = {
     const identityQuery = `email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
     const { json } = await fetchJsonWithFallback(
       [
+        `${FOTOWE_API_BASE}/all_data.php?${identityQuery}`,
+        `${FOTOWE_API_BASE}/projects/list_light.php?${identityQuery}`,
         `${FOTOWE_API_BASE}/project_list_light.php?${identityQuery}`,
         `${FOTOWE_API_BASE}/read.php?${identityQuery}`,
         `${FOTOWE_API_BASE}/projects/read.php?${identityQuery}`,
@@ -1097,17 +1099,22 @@ export const fotoweApi = {
         method: 'GET',
         cache: 'no-store',
         headers: authHeaders(undefined, user.email),
-      })
+      }),
+      20000
     );
 
     const rawList = Array.isArray(json)
       ? json
-      : Array.isArray(json?.data)
-      ? json.data
       : Array.isArray(json?.projects)
       ? json.projects
+      : Array.isArray(json?.data?.projects)
+      ? json.data.projects
+      : Array.isArray(json?.data)
+      ? json.data
       : Array.isArray(json?.items)
       ? json.items
+      : Array.isArray(json?.data?.items)
+      ? json.data.items
       : [];
 
     return rawList
@@ -1124,16 +1131,18 @@ export const fotoweApi = {
     const identityQuery = `&email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
     const { json } = await fetchJsonWithFallback(
       [
-        `${FOTOWE_API_BASE}/read.php?id=${encodedId}${identityQuery}`,
+        `${FOTOWE_API_BASE}/projects/load.php?id=${encodedId}${identityQuery}`,
+        `${FOTOWE_API_BASE}/load.php?id=${encodedId}${identityQuery}`,
         `${FOTOWE_API_BASE}/projects/detail.php?id=${encodedId}${identityQuery}`,
         `${FOTOWE_API_BASE}/projects/read.php?id=${encodedId}${identityQuery}`,
-        `${FOTOWE_API_BASE}/detail.php?id=${encodedId}${identityQuery}`,
+        `${FOTOWE_API_BASE}/read.php?id=${encodedId}${identityQuery}`,
       ],
       () => ({
         method: 'GET',
         cache: 'no-store',
         headers: authHeaders(undefined, user.email),
-      })
+      }),
+      25000
     );
 
     let candidate: any =
@@ -1269,43 +1278,43 @@ export const fotoweApi = {
 
     const identityQuery = `email=${encodeURIComponent(resolvedEmail)}&user_id=${encodeURIComponent(String(resolvedUserId || ''))}`;
     const isCollaboratorEdit = Boolean(isRemotePersisted && isOwner === false && safeWireId && safeWireId !== 0);
+    const SAVE_TIMEOUT_MS = 25000;
     if (isCollaboratorEdit) {
-      try {
-        const { json } = await fetchJsonWithFallback(
-          [
-            `${FOTOWE_API_BASE}/save_project.php?${identityQuery}`,
-            `${FOTOWE_API_BASE}/update.php?${identityQuery}`,
-            `${FOTOWE_API_BASE}/projects/update.php?${identityQuery}`,
-            `${FOTOWE_API_BASE}/create.php?${identityQuery}`,
-            `${FOTOWE_API_BASE}/projects/create.php?${identityQuery}`,
-          ],
-          () => ({
-            method: 'POST',
-            headers: authHeaders({ 'Content-Type': 'application/json' }, user.email),
-            body: bodyStr,
-          })
-        );
-        return normalizeProjectSummary(extractSavedRaw(json), json, userOverride);
-      } catch (err) {
-        throw err;
-      }
-    }
-
-    try {
       const { json } = await fetchJsonWithFallback(
         [
+          `${FOTOWE_API_BASE}/projects/save.php?${identityQuery}`,
           `${FOTOWE_API_BASE}/save_project.php?${identityQuery}`,
-          `${FOTOWE_API_BASE}/create.php?${identityQuery}`,
+          `${FOTOWE_API_BASE}/projects/update.php?${identityQuery}`,
+          `${FOTOWE_API_BASE}/update.php?${identityQuery}`,
           `${FOTOWE_API_BASE}/projects/create.php?${identityQuery}`,
         ],
         () => ({
           method: 'POST',
           headers: authHeaders({ 'Content-Type': 'application/json' }, user.email),
           body: bodyStr,
-        })
+        }),
+        SAVE_TIMEOUT_MS
+      );
+      return normalizeProjectSummary(extractSavedRaw(json), json, userOverride);
+    }
+
+    try {
+      const { json } = await fetchJsonWithFallback(
+        [
+          `${FOTOWE_API_BASE}/projects/save.php?${identityQuery}`,
+          `${FOTOWE_API_BASE}/save_project.php?${identityQuery}`,
+          `${FOTOWE_API_BASE}/projects/create.php?${identityQuery}`,
+          `${FOTOWE_API_BASE}/create.php?${identityQuery}`,
+        ],
+        () => ({
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }, user.email),
+          body: bodyStr,
+        }),
+        SAVE_TIMEOUT_MS
       );
 
-      // If backend create.php reports project already exists without upserting, apply changes via save_project.php / update.php
+      // If backend create.php reports project already exists without upserting, apply changes via projects/save.php / update.php
       if (json?.data?.already_exists === true && (json?.data?.id || safeWireId)) {
         const targetId = pickValidProjectId(json.data.id, safeWireId);
         const updateBody = JSON.stringify({
@@ -1315,33 +1324,36 @@ export const fotoweApi = {
         });
         const updated = await fetchJsonWithFallback(
           [
+            `${FOTOWE_API_BASE}/projects/save.php?${identityQuery}`,
             `${FOTOWE_API_BASE}/save_project.php?${identityQuery}`,
-            `${FOTOWE_API_BASE}/update.php?${identityQuery}`,
             `${FOTOWE_API_BASE}/projects/update.php?${identityQuery}`,
+            `${FOTOWE_API_BASE}/update.php?${identityQuery}`,
           ],
           () => ({
             method: 'POST',
             headers: authHeaders({ 'Content-Type': 'application/json' }, user.email),
             body: updateBody,
-          })
+          }),
+          SAVE_TIMEOUT_MS
         );
         return normalizeProjectSummary(extractSavedRaw(updated.json), updated.json, userOverride);
       }
 
       return normalizeProjectSummary(extractSavedRaw(json), json, userOverride);
     } catch (err: any) {
-      // If an existing server project save fails on primary route, retry via update.php
-      if (isRemotePersisted && safeWireId && safeWireId !== 0) {
+      // If an existing server project save fails on primary route, retry via projects/update.php
+      if (isRemotePersisted && safeWireId && safeWireId !== 0 && !isOfflineOrNetworkError(err)) {
         const { json } = await fetchJsonWithFallback(
           [
-            `${FOTOWE_API_BASE}/update.php?${identityQuery}`,
             `${FOTOWE_API_BASE}/projects/update.php?${identityQuery}`,
+            `${FOTOWE_API_BASE}/update.php?${identityQuery}`,
           ],
           () => ({
             method: 'POST',
             headers: authHeaders({ 'Content-Type': 'application/json' }, user.email),
             body: bodyStr,
-          })
+          }),
+          SAVE_TIMEOUT_MS
         );
         return normalizeProjectSummary(extractSavedRaw(json), json, userOverride);
       }
@@ -1687,54 +1699,104 @@ export const fotoweApi = {
     projectName: string;
     files: Array<{ filename: string; data_url: string }>;
     userOverride?: Partial<FotoweCurrentUser> | null;
-  }): Promise<Blob> {
+  }): Promise<
+    | { kind: 'blob'; blob: Blob }
+    | { kind: 'url'; downloadUrl: string; filename?: string }
+  > {
     const user = getCurrentFotoweUser(params.userOverride);
     const identityQuery = `email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
-    const endpoint = `${FOTOWE_API_BASE}/export_zip.php?${identityQuery}`;
-    const res = await fetchWithTimeout(
-      endpoint,
-      {
-        method: 'POST',
-        headers: authHeaders(
-          {
-            'Content-Type': 'application/json',
-            Accept: 'application/zip, application/octet-stream, application/json',
-          },
-          user.email
-        ),
-        body: JSON.stringify({
-          project_name: params.projectName,
-          name: params.projectName,
-          user_id: user.id || 0,
-          email: user.email || '',
-          files: params.files,
-        }),
-      },
-      120000
-    );
+    const endpoints = [
+      `${FOTOWE_API_BASE}/projects/export_zip.php?${identityQuery}`,
+      `${FOTOWE_API_BASE}/export_zip.php?${identityQuery}`,
+    ];
+    const bodyStr = JSON.stringify({
+      project_name: params.projectName,
+      name: params.projectName,
+      user_id: user.id || 0,
+      email: user.email || '',
+      files: params.files,
+    });
 
-    const contentType = (res.headers.get('content-type') || '').toLowerCase();
-    if (!res.ok || contentType.includes('application/json') || contentType.includes('text/')) {
-      const text = await res.text().catch(() => '');
-      let errMessage = `Server ZIP merespons HTTP ${res.status}.`;
+    let lastErr: Error = new Error('Server ZIP tidak merespons.');
+
+    for (let idx = 0; idx < endpoints.length; idx++) {
+      const endpoint = endpoints[idx];
+      const hasNext = idx < endpoints.length - 1;
       try {
-        const parsed = text ? JSON.parse(text) : null;
-        if (parsed && (parsed.message || parsed.error)) {
-          errMessage = String(parsed.message || parsed.error);
+        const res = await fetchWithTimeout(
+          endpoint,
+          {
+            method: 'POST',
+            headers: authHeaders(
+              {
+                'Content-Type': 'application/json',
+                Accept: 'application/zip, application/octet-stream, application/json',
+              },
+              user.email
+            ),
+            body: bodyStr,
+          },
+          60000
+        );
+
+        if (hasNext && (res.status === 404 || res.status === 405)) {
+          lastErr = new Error(`Endpoint export_zip merespons HTTP ${res.status}.`);
+          continue;
         }
-      } catch {
-        if (text && !text.trim().startsWith('<')) {
-          errMessage = text.slice(0, 180);
+
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (contentType.includes('application/json') || !res.ok || contentType.includes('text/')) {
+          const text = await res.text().catch(() => '');
+          let parsed: any = null;
+          try {
+            parsed = text ? JSON.parse(text) : null;
+          } catch {
+            parsed = null;
+          }
+
+          if (res.ok && parsed && parsed.success === true) {
+            const rawUrl = String(
+              parsed.download_url ?? parsed.url ?? parsed.data?.download_url ?? parsed.data?.url ?? ''
+            ).trim();
+            if (rawUrl && !/^javascript:/i.test(rawUrl)) {
+              const resolvedUrl = /^https?:\/\//i.test(rawUrl)
+                ? rawUrl
+                : `https://api-laporanwe.mkverse.my.id/${rawUrl.replace(/^\/+/, '')}`;
+              return {
+                kind: 'url',
+                downloadUrl: resolvedUrl,
+                filename: typeof parsed.filename === 'string' ? parsed.filename : undefined,
+              };
+            }
+          }
+
+          const errMessage =
+            (parsed && (parsed.message || parsed.error)) ||
+            `Server ZIP merespons HTTP ${res.status}.`;
+          lastErr = new Error(String(errMessage));
+          if (hasNext && !parsed) continue;
+          throw lastErr;
         }
+
+        const blob = await res.blob();
+        if (!blob || blob.size < 22) {
+          throw new Error('File ZIP dari server kosong atau tidak valid.');
+        }
+
+        // Verify PK header bytes (0x50, 0x4B) to guarantee response is actually a binary ZIP
+        const headerBytes = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
+        if (headerBytes[0] !== 0x50 || headerBytes[1] !== 0x4b) {
+          throw new Error('Respons server bukan file ZIP yang valid.');
+        }
+
+        return { kind: 'blob', blob };
+      } catch (err: any) {
+        lastErr = err instanceof Error ? err : new Error('Gagal mengemas ZIP di server.');
+        if (!hasNext) throw lastErr;
       }
-      throw new Error(errMessage);
     }
 
-    const blob = await res.blob();
-    if (!blob || blob.size === 0) {
-      throw new Error('File ZIP dari server kosong.');
-    }
-    return blob;
+    throw lastErr;
   },
 };
 
@@ -2085,9 +2147,9 @@ export async function pruneFotoweLocalCaches(): Promise<void> {
             indexedDB.deleteDatabase(dbName);
             continue;
           }
-          // Batasi entri cache lokal lama maks 10 item terbaru; hapus yang kadaluwarsa (> 14 hari)
+          // Batasi entri cache lokal maks 15 item terbaru; hapus yang kadaluwarsa (> 30 hari)
           const now = Date.now();
-          const maxAgeMs = 14 * 24 * 60 * 60 * 1000;
+          const maxAgeMs = 30 * 24 * 60 * 60 * 1000;
           const sorted = entries
             .map((entry) => ({
               entry,
@@ -2098,7 +2160,7 @@ export async function pruneFotoweLocalCaches(): Promise<void> {
           for (let idx = 0; idx < sorted.length; idx++) {
             const { entry, ts } = sorted[idx];
             const isExpired = ts > 0 && now - ts > maxAgeMs;
-            if (idx >= 10 || isExpired) {
+            if (idx >= 15 || isExpired) {
               await deleteEntryFromStore(db, entry.key);
             }
           }
@@ -2115,11 +2177,158 @@ export async function pruneFotoweLocalCaches(): Promise<void> {
 }
 
 /* ==========================================================================
-   Safe One-Time IndexedDB -> MySQL Migration
-   - Scans both legacy 'fotowe' DB and user-scoped 'fotowe_u_*' DBs
-   - Uploads every photo Blob and creates full project + artboards on server
-   - ONLY deletes each IndexedDB record after server confirms 100% success
+   Bounded IndexedDB Project Persistence + Safe One-Time Migration
    ========================================================================== */
+
+function getScopedIndexedDbName(userScopeIdentity: string | number): string {
+  const scopeSlug = String(userScopeIdentity || 'anon')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_');
+  return `fotowe_u_${scopeSlug}`;
+}
+
+function openOrCreateProjectDb(dbName: string): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(dbName, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains('p')) {
+          req.result.createObjectStore('p');
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function saveProjectToIndexedDb(
+  scopeIdentity: string | number,
+  data: Record<string, any>
+): Promise<boolean> {
+  const cleanId = String(data?.id || '').trim();
+  if (!cleanId || cleanId === '0') return false;
+  const db = await openOrCreateProjectDb(getScopedIndexedDbName(scopeIdentity));
+  if (!db) return false;
+
+  try {
+    const slimThumb =
+      typeof data.thumbnail_url === 'string' &&
+      data.thumbnail_url.startsWith('data:') &&
+      data.thumbnail_url.length > 24000
+        ? null
+        : data.thumbnail_url ?? null;
+
+    const record = {
+      ...data,
+      id: cleanId,
+      thumbnail_url: slimThumb,
+      saved: Number(data.saved || Date.now()),
+    };
+
+    const ok = await new Promise<boolean>((resolve) => {
+      try {
+        const tx = db.transaction('p', 'readwrite');
+        tx.objectStore('p').put(record, cleanId);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch {
+        resolve(false);
+      }
+    });
+
+    // Enforce bounded count (max 15 recent records per user)
+    if (ok) {
+      const entries = await readAllEntriesFromStore(db);
+      if (entries.length > 15) {
+        const sorted = entries
+          .map((e) => ({
+            key: e.key,
+            ts: Number(e.value?.saved ?? e.value?.updated_at ?? 0) || 0,
+          }))
+          .sort((a, b) => b.ts - a.ts);
+        for (let i = 15; i < sorted.length; i++) {
+          await deleteEntryFromStore(db, sorted[i].key);
+        }
+      }
+    }
+    return ok;
+  } finally {
+    try {
+      db.close();
+    } catch {}
+  }
+}
+
+export async function listProjectsFromIndexedDb(
+  scopeIdentity: string | number,
+  userOverride?: Partial<FotoweCurrentUser> | null
+): Promise<FotoweProjectSummary[]> {
+  const db = await openDbIfExists(getScopedIndexedDbName(scopeIdentity));
+  if (!db) return [];
+  try {
+    const entries = await readAllEntriesFromStore(db);
+    return entries
+      .map((e) => e.value)
+      .filter((val) => val && typeof val === 'object' && val.id)
+      .map((val) => normalizeProjectSummary(val, undefined, userOverride))
+      .sort((a, b) => b.saved - a.saved);
+  } catch {
+    return [];
+  } finally {
+    try {
+      db.close();
+    } catch {}
+  }
+}
+
+export async function getProjectFromIndexedDb(
+  scopeIdentity: string | number,
+  projectId: string,
+  userOverride?: Partial<FotoweCurrentUser> | null
+): Promise<FotoweProjectDetail | null> {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId) return null;
+  const db = await openDbIfExists(getScopedIndexedDbName(scopeIdentity));
+  if (!db) return null;
+  try {
+    const raw = await new Promise<any>((resolve) => {
+      try {
+        const tx = db.transaction('p', 'readonly');
+        const req = tx.objectStore('p').get(cleanId);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+    return raw ? normalizeProjectDetail(raw, undefined, userOverride) : null;
+  } finally {
+    try {
+      db.close();
+    } catch {}
+  }
+}
+
+export async function deleteProjectFromIndexedDb(
+  scopeIdentity: string | number,
+  projectId: string | number
+): Promise<void> {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId) return;
+  const db = await openDbIfExists(getScopedIndexedDbName(scopeIdentity));
+  if (!db) return;
+  try {
+    await deleteEntryFromStore(db, cleanId);
+  } finally {
+    try {
+      db.close();
+    } catch {}
+  }
+}
 
 function openDbIfExists(dbName: string): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
