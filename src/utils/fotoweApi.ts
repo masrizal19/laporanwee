@@ -793,15 +793,250 @@ function resolveFirstSlotPreviewUrl(artboards: FotoweArtboardPayload[], raw?: an
   return null;
 }
 
+interface FotoweUserDirectoryEntry {
+  id: number;
+  name: string;
+  email: string;
+}
+
+interface FotoweUserDirectory {
+  byId: Map<number, FotoweUserDirectoryEntry>;
+  byEmail: Map<string, FotoweUserDirectoryEntry>;
+}
+
+const cachedUserDirectory: FotoweUserDirectory = {
+  byId: new Map(),
+  byEmail: new Map(),
+};
+
+const cachedAllDataProjects = new Map<string, any>();
+
+function cleanMetaString(val: unknown): string {
+  if (val === undefined || val === null) return '';
+  const clean = String(val).trim();
+  if (!clean) return '';
+  const lower = clean.toLowerCase();
+  if (lower === 'null' || lower === 'undefined' || lower === 'false' || lower === 'nan') {
+    return '';
+  }
+  return clean;
+}
+
+function registerUserDirectoryEntry(
+  target: FotoweUserDirectory,
+  idVal: unknown,
+  rawEntry: any
+) {
+  if (!rawEntry) return;
+  const uid = Number(rawEntry?.id ?? rawEntry?.user_id ?? idVal ?? 0) || 0;
+  const nameStr =
+    typeof rawEntry === 'string'
+      ? cleanMetaString(rawEntry)
+      : cleanMetaString(
+          rawEntry?.full_name ??
+            rawEntry?.name ??
+            rawEntry?.nama ??
+            rawEntry?.display_name ??
+            rawEntry?.username
+        );
+  const emailStr =
+    typeof rawEntry === 'object'
+      ? cleanMetaString(rawEntry?.email ?? rawEntry?.user_email)
+      : '';
+
+  if (uid <= 0 && !emailStr) return;
+
+  const entry: FotoweUserDirectoryEntry = {
+    id: uid,
+    name: nameStr,
+    email: emailStr,
+  };
+
+  if (uid > 0) {
+    const prev = target.byId.get(uid);
+    const merged: FotoweUserDirectoryEntry = {
+      id: uid,
+      name: entry.name || prev?.name || '',
+      email: entry.email || prev?.email || '',
+    };
+    target.byId.set(uid, merged);
+    cachedUserDirectory.byId.set(uid, merged);
+  }
+  if (emailStr) {
+    const key = emailStr.toLowerCase();
+    const prev = target.byEmail.get(key);
+    const merged: FotoweUserDirectoryEntry = {
+      id: entry.id || prev?.id || 0,
+      name: entry.name || prev?.name || '',
+      email: emailStr,
+    };
+    target.byEmail.set(key, merged);
+    cachedUserDirectory.byEmail.set(key, merged);
+  }
+}
+
+function extractUsersDirectory(json: any): FotoweUserDirectory {
+  const dir: FotoweUserDirectory = {
+    byId: new Map(cachedUserDirectory.byId),
+    byEmail: new Map(cachedUserDirectory.byEmail),
+  };
+
+  if (!json || typeof json !== 'object') return dir;
+
+  const userSources = [
+    json?.users,
+    json?.data?.users,
+    json?.tables?.users,
+    json?.user_map,
+    json?.users_map,
+    json?.data?.user_map,
+    json?.data?.users_map,
+    json?.owners,
+  ];
+
+  for (const src of userSources) {
+    if (!src) continue;
+    if (Array.isArray(src)) {
+      src.forEach((u) => registerUserDirectoryEntry(dir, u?.id ?? u?.user_id, u));
+    } else if (typeof src === 'object') {
+      Object.entries(src).forEach(([k, v]) => {
+        const numericKey = /^\d+$/.test(k) ? Number(k) : 0;
+        registerUserDirectoryEntry(dir, numericKey, v);
+      });
+    }
+  }
+
+  return dir;
+}
+
+function extractCollectionAsArray(cand: unknown): any[] | null {
+  if (!cand) return null;
+  if (Array.isArray(cand)) return cand;
+  if (typeof cand === 'object') {
+    const entries = Object.entries(cand as Record<string, any>);
+    if (!entries.length) return null;
+    // Ignore non-record wrapper objects whose values are primitives
+    const objItems = entries
+      .filter(([, v]) => v && typeof v === 'object' && !Array.isArray(v))
+      .map(([k, v]) => (v.id === undefined && v.project_id === undefined && k ? { ...v, id: k } : v));
+    if (objItems.length > 0 && objItems.length === entries.length) {
+      return objItems;
+    }
+  }
+  return null;
+}
+
+function extractAllDataProjects(json: any): any[] {
+  if (!json) return [];
+  const rawList =
+    extractCollectionAsArray(json) ??
+    extractCollectionAsArray(json?.projects) ??
+    extractCollectionAsArray(json?.fotowe_projects) ??
+    extractCollectionAsArray(json?.data?.projects) ??
+    extractCollectionAsArray(json?.data?.fotowe_projects) ??
+    extractCollectionAsArray(json?.tables?.projects) ??
+    extractCollectionAsArray(json?.tables?.fotowe_projects) ??
+    extractCollectionAsArray(json?.data?.items) ??
+    extractCollectionAsArray(json?.data?.list) ??
+    extractCollectionAsArray(json?.data) ??
+    extractCollectionAsArray(json?.items) ??
+    extractCollectionAsArray(json?.list) ??
+    extractCollectionAsArray(json?.records) ??
+    extractCollectionAsArray(json?.results) ??
+    [];
+
+  if (!rawList.length) return [];
+
+  // Re-attach normalized relational tables from all_data.php when provided separately
+  const topArtboards =
+    extractCollectionAsArray(json?.artboards) ??
+    extractCollectionAsArray(json?.data?.artboards) ??
+    extractCollectionAsArray(json?.tables?.artboards) ??
+    [];
+  const topSlots =
+    extractCollectionAsArray(json?.slots) ??
+    extractCollectionAsArray(json?.data?.slots) ??
+    extractCollectionAsArray(json?.tables?.slots) ??
+    [];
+  const topPhotos =
+    extractCollectionAsArray(json?.photos) ??
+    extractCollectionAsArray(json?.data?.photos) ??
+    extractCollectionAsArray(json?.tables?.photos) ??
+    [];
+
+  if (!topArtboards.length) {
+    return rawList;
+  }
+
+  const photosById = new Map<string, any>();
+  topPhotos.forEach((ph) => {
+    const pid = cleanMetaString(ph?.id ?? ph?.photo_id);
+    if (pid) photosById.set(pid, ph);
+  });
+
+  const slotsByArtboardId = new Map<string, any[]>();
+  topSlots.forEach((sl) => {
+    const aid = cleanMetaString(sl?.artboard_id);
+    if (!aid) return;
+    const ph = photosById.get(cleanMetaString(sl?.photo_id));
+    const enrichedSlot = ph
+      ? {
+          ...sl,
+          full_url: sl.full_url ?? ph.full_url ?? ph.url ?? ph.file_url ?? null,
+          photo_url: sl.photo_url ?? ph.photo_url ?? ph.url ?? ph.file_url ?? null,
+          cors_url: sl.cors_url ?? ph.cors_url ?? null,
+          thumb_url: sl.thumb_url ?? ph.thumb_url ?? null,
+          name: sl.name || ph.original_name || ph.name || '',
+        }
+      : sl;
+    const list = slotsByArtboardId.get(aid) || [];
+    list.push(enrichedSlot);
+    slotsByArtboardId.set(aid, list);
+  });
+
+  const artboardsByProjectId = new Map<string, any[]>();
+  topArtboards.forEach((ab) => {
+    const pid = cleanMetaString(ab?.project_id);
+    if (!pid) return;
+    const aid = cleanMetaString(ab?.id ?? ab?.artboard_id);
+    const abSlots =
+      Array.isArray(ab?.slots) && ab.slots.length > 0
+        ? ab.slots
+        : (aid && slotsByArtboardId.get(aid)) || [];
+    const list = artboardsByProjectId.get(pid) || [];
+    list.push({ ...ab, slots: abSlots });
+    artboardsByProjectId.set(pid, list);
+  });
+
+  return rawList.map((projItem) => {
+    const existingAbs = extractArtboardsArray(projItem);
+    if (existingAbs.length > 0) return projItem;
+    const pid = cleanMetaString(projItem?.id ?? projItem?.project_id);
+    const attached = pid ? artboardsByProjectId.get(pid) : null;
+    if (attached && attached.length > 0) {
+      return { ...projItem, artboards: attached };
+    }
+    return projItem;
+  });
+}
+
 function normalizeProjectSummary(
   raw: any,
   envelope?: any,
-  userOverride?: Partial<FotoweCurrentUser> | null
+  userOverride?: Partial<FotoweCurrentUser> | null,
+  usersDir?: FotoweUserDirectory
 ): FotoweProjectSummary {
   const artboardsArr = extractArtboardsArray(raw, envelope);
   const { count: computedPhotos, hasSlotData } = countFilledSlotsInArtboards(artboardsArr);
 
-  const serverPhotoCount = Number(raw?.photos ?? raw?.photo_count ?? raw?.filled_slots ?? 0);
+  const serverPhotoCount = Number(
+    raw?.photos ??
+      raw?.photo_count ??
+      raw?.filled_slots ??
+      raw?.total_photos ??
+      raw?.jumlah_foto ??
+      0
+  );
   const normalizedServerCount = Number.isFinite(serverPhotoCount) && serverPhotoCount > 0 ? serverPhotoCount : 0;
   const finalPhotos = hasSlotData
     ? computedPhotos
@@ -818,9 +1053,42 @@ function normalizeProjectSummary(
     if (!Number.isNaN(parsed)) savedTs = parsed;
   }
 
-  const access = resolveProjectAccess(raw, userOverride, envelope);
+  const resolvedUsersDir = usersDir || (envelope ? extractUsersDirectory(envelope) : cachedUserDirectory);
+  const ownerId = Number(raw?.owner_user_id ?? raw?.user_id ?? 0) || 0;
+  const rawOwnerEmail = cleanMetaString(raw?.owner_email ?? raw?.user_email ?? raw?.email);
+  const mappedUser =
+    (ownerId > 0 ? resolvedUsersDir.byId.get(ownerId) : undefined) ||
+    (rawOwnerEmail ? resolvedUsersDir.byEmail.get(rawOwnerEmail.toLowerCase()) : undefined);
 
-  const rawName = String(raw?.name ?? raw?.title ?? '').trim();
+  const mappedOwnerName = cleanMetaString(mappedUser?.name);
+  const storedOwnerNameRaw = cleanMetaString(
+    raw?.owner_name ??
+      raw?.author_name ??
+      raw?.user_name ??
+      raw?.creator_name ??
+      raw?.created_by_name
+  );
+  const storedOwnerName =
+    storedOwnerNameRaw && storedOwnerNameRaw.toLowerCase() !== 'anda' ? storedOwnerNameRaw : '';
+  const ownerName = mappedOwnerName || storedOwnerName || 'ADMIN';
+  const ownerEmail = rawOwnerEmail || cleanMetaString(mappedUser?.email);
+
+  const enrichedRaw = {
+    ...raw,
+    owner_user_id: ownerId,
+    owner_name: ownerName,
+    owner_email: ownerEmail,
+  };
+  const access = resolveProjectAccess(enrichedRaw, userOverride, envelope);
+
+  const rawName = cleanMetaString(
+    raw?.name ??
+      raw?.title ??
+      raw?.project_name ??
+      raw?.nama_project ??
+      raw?.nama ??
+      raw?.label
+  );
   const resolvedColorMode = resolveColorMode(raw, envelope);
   const rawCanvas = parseJsonObject(raw?.canvas_json) ?? parseJsonObject(envelope?.project?.canvas_json);
   const resolvedDpi = Number(raw?.dpi ?? rawCanvas?.dpi) > 0 ? Number(raw?.dpi ?? rawCanvas?.dpi) : 300;
@@ -830,12 +1098,9 @@ function normalizeProjectSummary(
     : '4R';
   const normalizedArtboards = normalizeArtboardsPayload(artboardsArr, fallbackPaper);
   const fallbackPreviewUrl = resolveFirstSlotPreviewUrl(normalizedArtboards, raw);
-  const ownerId = Number(raw?.owner_user_id ?? raw?.user_id ?? 0) || 0;
-  const ownerName = String(raw?.owner_name ?? raw?.author_name ?? raw?.user_name ?? 'Anda');
-  const ownerEmail = String(raw?.owner_email ?? raw?.user_email ?? raw?.email ?? '');
 
   return {
-    id: String(raw?.id ?? raw?.project_id ?? ''),
+    id: cleanMetaString(raw?.id ?? raw?.project_id ?? raw?.uuid ?? raw?.code),
     name: rawName || 'Project Tanpa Nama',
     dpi: resolvedDpi,
     color: resolvedColorMode,
@@ -880,7 +1145,7 @@ function normalizeProjectSummary(
     owner_user_id: ownerId,
     user_id: ownerId,
     owner_name: ownerName,
-    author_name: String(raw?.author_name ?? ownerName),
+    author_name: cleanMetaString(raw?.author_name) || ownerName,
     owner_email: ownerEmail,
     is_owner: access.isOwner,
     is_admin: access.isAdmin,
@@ -979,7 +1244,7 @@ async function fetchJsonWithFallback(
         throw err;
       }
 
-      if (json && 'success' in json && json.success !== true) {
+      if (json && 'success' in json && !isTruthyFlag(json.success)) {
         const errMsg =
           (typeof json.message === 'string' && json.message.trim()) ||
           (typeof json.error === 'string' && json.error.trim()) ||
@@ -1086,40 +1351,82 @@ function pickValidProjectId(...candidates: any[]): string | number {
 export const fotoweApi = {
   async listProjects(userOverride?: Partial<FotoweCurrentUser> | null): Promise<FotoweProjectSummary[]> {
     const user = getCurrentFotoweUser(userOverride);
-    const identityQuery = `email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
-    const { json } = await fetchJsonWithFallback(
-      [
-        `${FOTOWE_API_BASE}/all_data.php?${identityQuery}`,
-        `${FOTOWE_API_BASE}/projects/list_light.php?${identityQuery}`,
-        `${FOTOWE_API_BASE}/project_list_light.php?${identityQuery}`,
-        `${FOTOWE_API_BASE}/read.php?${identityQuery}`,
-        `${FOTOWE_API_BASE}/projects/read.php?${identityQuery}`,
-      ],
-      () => ({
-        method: 'GET',
-        cache: 'no-store',
-        headers: authHeaders(undefined, user.email),
-      }),
-      20000
+    const reqInit = () => ({
+      method: 'GET',
+      cache: 'no-store' as RequestCache,
+      headers: authHeaders(undefined, user.email),
+    });
+
+    // Shared Workspace: jangan filter ketat berdasarkan user_id/email tunggal pada query string.
+    // Prioritaskan all_data.php lalu fallback ke projects/list_light.php dan endpoint legacy.
+    const endpoints = [
+      `${FOTOWE_API_BASE}/all_data.php`,
+      `${FOTOWE_API_BASE}/projects/list_light.php?scope=workspace`,
+      `${FOTOWE_API_BASE}/projects/list_light.php`,
+      `${FOTOWE_API_BASE}/project_list_light.php`,
+      `${FOTOWE_API_BASE}/projects/read.php?scope=workspace`,
+      `${FOTOWE_API_BASE}/read.php?scope=workspace`,
+    ];
+
+    let lastError: Error | null = null;
+    let emptySuccessResult: FotoweProjectSummary[] | null = null;
+
+    for (const url of endpoints) {
+      try {
+        const res = await fetchWithTimeout(url, reqInit(), 20000);
+        const text = await res.text();
+        let json: any = null;
+        try {
+          json = text ? JSON.parse(text) : null;
+        } catch {
+          json = null;
+        }
+
+        if (!res.ok || json === null) {
+          lastError = new Error(
+            (json && (json.message || json.error)) || `Endpoint FOTOWE merespons HTTP ${res.status}.`
+          );
+          continue;
+        }
+
+        if ('success' in json && !isTruthyFlag(json.success)) {
+          lastError = new Error(
+            (typeof json.message === 'string' && json.message.trim()) ||
+              (typeof json.error === 'string' && json.error.trim()) ||
+              'Permintaan daftar project gagal.'
+          );
+          continue;
+        }
+
+        const usersDir = extractUsersDirectory(json);
+        const rawList = extractAllDataProjects(json);
+        const normalized = rawList
+          .map((item: any) => normalizeProjectSummary(item, json, userOverride, usersDir))
+          .filter((p: FotoweProjectSummary) => Boolean(p.id));
+
+        if (normalized.length > 0) {
+          rawList.forEach((rawItem: any) => {
+            const pid = cleanMetaString(rawItem?.id ?? rawItem?.project_id ?? rawItem?.uuid ?? rawItem?.code);
+            if (pid) cachedAllDataProjects.set(pid, rawItem);
+          });
+          return normalized;
+        }
+
+        // Endpoint berhasil merespons 0 data: simpan sebagai fallback jika endpoint lain juga kosong
+        emptySuccessResult = [];
+      } catch (err: any) {
+        lastError = err instanceof Error ? err : new Error('Tidak dapat terhubung ke server FOTOWE.');
+      }
+    }
+
+    if (emptySuccessResult !== null) {
+      return emptySuccessResult;
+    }
+
+    throw (
+      lastError ||
+      new Error('Tidak dapat terhubung ke server FOTOWE. Periksa koneksi internet Anda lalu coba lagi.')
     );
-
-    const rawList = Array.isArray(json)
-      ? json
-      : Array.isArray(json?.projects)
-      ? json.projects
-      : Array.isArray(json?.data?.projects)
-      ? json.data.projects
-      : Array.isArray(json?.data)
-      ? json.data
-      : Array.isArray(json?.items)
-      ? json.items
-      : Array.isArray(json?.data?.items)
-      ? json.data.items
-      : [];
-
-    return rawList
-      .map((item: any) => normalizeProjectSummary(item, undefined, userOverride))
-      .filter((p: FotoweProjectSummary) => Boolean(p.id));
   },
 
   async getProjectDetail(
@@ -1129,38 +1436,50 @@ export const fotoweApi = {
     const user = getCurrentFotoweUser(userOverride);
     const encodedId = encodeURIComponent(projectId);
     const identityQuery = `&email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
-    const { json } = await fetchJsonWithFallback(
-      [
-        `${FOTOWE_API_BASE}/projects/load.php?id=${encodedId}${identityQuery}`,
-        `${FOTOWE_API_BASE}/load.php?id=${encodedId}${identityQuery}`,
-        `${FOTOWE_API_BASE}/projects/detail.php?id=${encodedId}${identityQuery}`,
-        `${FOTOWE_API_BASE}/projects/read.php?id=${encodedId}${identityQuery}`,
-        `${FOTOWE_API_BASE}/read.php?id=${encodedId}${identityQuery}`,
-      ],
-      () => ({
-        method: 'GET',
-        cache: 'no-store',
-        headers: authHeaders(undefined, user.email),
-      }),
-      25000
-    );
 
-    let candidate: any =
-      json?.project ??
-      json?.data?.project ??
-      json?.data ??
-      json?.projects ??
-      json;
-    if (Array.isArray(candidate)) {
-      candidate =
-        candidate.find((item) => String(item?.id ?? item?.project_id) === String(projectId)) ??
-        candidate[0];
-    }
-    if (!candidate || typeof candidate !== 'object') {
-      throw new Error('Detail project tidak ditemukan di server.');
-    }
+    try {
+      const { json } = await fetchJsonWithFallback(
+        [
+          `${FOTOWE_API_BASE}/projects/load.php?id=${encodedId}&scope=workspace`,
+          `${FOTOWE_API_BASE}/projects/load.php?id=${encodedId}${identityQuery}&scope=workspace`,
+          `${FOTOWE_API_BASE}/load.php?id=${encodedId}&scope=workspace`,
+          `${FOTOWE_API_BASE}/load.php?id=${encodedId}${identityQuery}`,
+          `${FOTOWE_API_BASE}/projects/detail.php?id=${encodedId}&scope=workspace`,
+          `${FOTOWE_API_BASE}/projects/read.php?id=${encodedId}&scope=workspace`,
+          `${FOTOWE_API_BASE}/read.php?id=${encodedId}&scope=workspace`,
+        ],
+        () => ({
+          method: 'GET',
+          cache: 'no-store',
+          headers: authHeaders(undefined, user.email),
+        }),
+        25000
+      );
 
-    return normalizeProjectDetail(candidate, json, userOverride);
+      let candidate: any =
+        json?.project ??
+        json?.data?.project ??
+        json?.data ??
+        json?.projects ??
+        json;
+      if (Array.isArray(candidate)) {
+        candidate =
+          candidate.find((item) => String(item?.id ?? item?.project_id) === String(projectId)) ??
+          candidate[0];
+      }
+      if (!candidate || typeof candidate !== 'object') {
+        throw new Error('Detail project tidak ditemukan di server.');
+      }
+
+      return normalizeProjectDetail(candidate, json, userOverride);
+    } catch (err: any) {
+      // Jika load.php gagal namun all_data.php sudah menyediakan data project lengkap, pakai sebagai fallback aman
+      const cachedRaw = cachedAllDataProjects.get(String(projectId));
+      if (cachedRaw && extractArtboardsArray(cachedRaw).length > 0) {
+        return normalizeProjectDetail(cachedRaw, undefined, userOverride);
+      }
+      throw err;
+    }
   },
 
   async saveProject(
@@ -2009,15 +2328,23 @@ export async function fetchPhotoBlobCorsSafe(urls: {
       const reqHeaders: Record<string, string> = {};
       if (isApiProxy && token) reqHeaders.Authorization = `Bearer ${token}`;
       if (isApiProxy && userEmail) reqHeaders['X-Admin-Email'] = userEmail;
-      const res = await fetch(url, {
-        method: 'GET',
-        mode: 'cors',
-        cache: isApiProxy ? 'no-store' : 'default',
-        headers: Object.keys(reqHeaders).length > 0 ? reqHeaders : undefined,
-      });
+      const res = await fetchWithTimeout(
+        url,
+        {
+          method: 'GET',
+          mode: 'cors',
+          cache: isApiProxy ? 'no-store' : 'default',
+          headers: Object.keys(reqHeaders).length > 0 ? reqHeaders : undefined,
+        },
+        15000
+      );
       if (res.ok) {
         const blob = await res.blob();
-        if (blob && blob.size > 0) {
+        const isImageBlob =
+          !blob.type ||
+          blob.type.startsWith('image/') ||
+          blob.type === 'application/octet-stream';
+        if (blob && blob.size > 0 && isImageBlob) {
           fullResBlobCache.set(url, blob);
           const origPhotoUrl = unwrapFotoweOriginalUrl(urls.photoUrl);
           if (origPhotoUrl) fullResBlobCache.set(origPhotoUrl, blob);
@@ -2069,15 +2396,23 @@ export async function fetchPhotoPreviewBlobCorsSafe(urls: {
       const reqHeaders: Record<string, string> = {};
       if (isApiProxy && token) reqHeaders.Authorization = `Bearer ${token}`;
       if (isApiProxy && userEmail) reqHeaders['X-Admin-Email'] = userEmail;
-      const res = await fetch(url, {
-        method: 'GET',
-        mode: 'cors',
-        cache: 'default',
-        headers: Object.keys(reqHeaders).length > 0 ? reqHeaders : undefined,
-      });
+      const res = await fetchWithTimeout(
+        url,
+        {
+          method: 'GET',
+          mode: 'cors',
+          cache: 'default',
+          headers: Object.keys(reqHeaders).length > 0 ? reqHeaders : undefined,
+        },
+        12000
+      );
       if (res.ok) {
         const blob = await res.blob();
-        if (blob && blob.size > 0) {
+        const isImageBlob =
+          !blob.type ||
+          blob.type.startsWith('image/') ||
+          blob.type === 'application/octet-stream';
+        if (blob && blob.size > 0 && isImageBlob) {
           previewBlobCache.set(url, blob);
           return blob;
         }

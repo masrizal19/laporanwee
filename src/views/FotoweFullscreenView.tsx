@@ -404,6 +404,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       return /^https?:\/\//i.test(url.trim());
     }
     function isEmptyUntitledProject(p: FotoweProjectSummary): boolean {
+      // Jangan pernah menyembunyikan project real yang tersimpan di server (all_data / list_light)
+      if (!String(p.id || '').startsWith('ftw_')) return false;
       const normName = (p.name || '').trim().toLowerCase();
       const isUntitled =
         !normName ||
@@ -933,7 +935,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       $('ft').textContent = `Template ${st.t}${editable ? '' : ' · Mode Baca Saja'}`;
       $('inf').innerHTML =
         `<dt>Project</dt><dd>${esc(proj.name)}</dd>` +
-        `<dt>Pemilik</dt><dd>${esc(proj.ownerName || proj.ownerEmail || 'Anda')}</dd>` +
+        `<dt>Pemilik</dt><dd>${esc(proj.ownerName || proj.ownerEmail || 'ADMIN')}</dd>` +
         `<dt>Akses</dt><dd>${esc(
           proj.isOwner
             ? 'Pemilik'
@@ -1359,11 +1361,19 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       tempObjectUrls: string[]
     ): Promise<HTMLImageElement | null> {
       return new Promise((resolve) => {
+        let settled = false;
         const objUrl = URL.createObjectURL(blob);
         tempObjectUrls.push(objUrl);
         const im = new Image();
-        im.onload = () => resolve(im);
-        im.onerror = () => resolve(null);
+        const finish = (res: HTMLImageElement | null) => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(tid);
+          resolve(res);
+        };
+        const tid = window.setTimeout(() => finish(null), 10000);
+        im.onload = () => finish(im);
+        im.onerror = () => finish(null);
         im.src = objUrl;
       });
     }
@@ -1538,13 +1548,29 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         }
         const ppm = Math.round(proj!.dpi / 0.0254);
         return await new Promise<Uint8Array>((res, rej) => {
+          let settled = false;
+          const finishResolve = (bytes: Uint8Array) => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(blobTimer);
+            res(bytes);
+          };
+          const finishReject = (err: unknown) => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(blobTimer);
+            rej(err);
+          };
+          const blobTimer = window.setTimeout(() => {
+            finishReject(new Error('Render gambar melebihi batas waktu.'));
+          }, 25000);
           try {
             o.toBlob(async (bl) => {
-              if (!bl) return rej(new Error('blob'));
+              if (!bl) return finishReject(new Error('blob'));
               try {
                 const u = new Uint8Array(await bl.arrayBuffer());
                 if (u.length < 33) {
-                  res(u);
+                  finishResolve(u);
                   return;
                 }
                 const c = new Uint8Array(13);
@@ -1562,13 +1588,13 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
                 full.set(u.subarray(0, 33), 0);
                 full.set(ck, 33);
                 full.set(u.subarray(33), 54);
-                res(full);
+                finishResolve(full);
               } catch (convErr) {
-                rej(convErr);
+                finishReject(convErr);
               }
             }, 'image/png');
           } catch (blobErr: any) {
-            rej(
+            finishReject(
               blobErr && /taint|security/i.test(String(blobErr.message || blobErr.name || ''))
                 ? new Error('cors_tainted')
                 : blobErr
@@ -1726,6 +1752,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               text: `Render ${i + 1}/${bs.length}`,
             });
             toast(`Merender artboard ${i + 1} / ${bs.length} secara berurutan…`);
+            await new Promise((r) => window.setTimeout(r, 16));
+            if (disposed) return;
             let n = fname(bs[i]);
             used[n] = (used[n] || 0) + 1;
             if (used[n] > 1) n = n.replace(/\.png$/, `-${used[n]}.png`);
@@ -1742,7 +1770,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             } else {
               estimatedWireBytes += approxDataUrlBytes;
             }
-            await new Promise((r) => safeSetTimeout(() => r(undefined), 0));
+            await new Promise((r) => window.setTimeout(r, 16));
           }
 
           if (disposed) return;
@@ -2371,7 +2399,10 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         visibility: targetProj.visibility,
         version: serverSummary?.version ?? targetProj.version ?? 1,
         owner_user_id: serverSummary?.owner_user_id ?? targetProj.ownerUserId ?? 0,
-        owner_name: serverSummary?.owner_name ?? targetProj.ownerName ?? 'Anda',
+        owner_name:
+          serverSummary?.owner_name && serverSummary.owner_name !== 'ADMIN'
+            ? serverSummary.owner_name
+            : targetProj.ownerName || serverSummary?.owner_name || 'ADMIN',
         owner_email: serverSummary?.owner_email ?? targetProj.ownerEmail ?? '',
         is_owner: serverSummary?.is_owner ?? targetProj.isOwner,
         is_admin: serverSummary?.is_admin ?? targetProj.isAdmin,
@@ -2699,7 +2730,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         permissions: targetProj.permissions || [],
         owner_user_id: targetProj.ownerUserId || cu.id || 0,
         owner_email: targetProj.ownerEmail || cu.email || '',
-        owner_name: targetProj.ownerName || cu.full_name || cu.name || 'Anda',
+        owner_name: targetProj.ownerName || cu.full_name || cu.name || 'ADMIN',
         isRemotePersisted: targetProj.isRemotePersisted,
         thumbnail_url: targetProj.thumbnailUrl || null,
         artboards: artboardsPayload,
@@ -3213,16 +3244,29 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       baseList.forEach((item) => {
         if (item && item.id) merged.set(String(item.id), item);
       });
-      const applyLocal = (draft: FotoweProjectSummary) => {
+      // IndexedDB menambah/memulihkan project saat offline tanpa menimpa metadata owner/thumbnail server yang sudah ada
+      idbProjects.forEach((draft) => {
+        if (!draft || !draft.id) return;
+        const key = String(draft.id);
+        if (!merged.has(key)) {
+          merged.set(key, draft);
+        }
+      });
+      lsDrafts.forEach((draft) => {
         if (!draft || !draft.id) return;
         const key = String(draft.id);
         const existing = merged.get(key);
-        if (!existing || draft.saved > existing.saved) {
+        if (!existing) {
           merged.set(key, draft);
+        } else if (draft.saved > existing.saved) {
+          merged.set(key, {
+            ...draft,
+            owner_name: existing.owner_name || draft.owner_name,
+            owner_email: existing.owner_email || draft.owner_email,
+            owner_user_id: existing.owner_user_id || draft.owner_user_id,
+          });
         }
-      };
-      idbProjects.forEach(applyLocal);
-      lsDrafts.forEach(applyLocal);
+      });
       return Array.from(merged.values()).sort((a, b) => b.saved - a.saved);
     }
 
@@ -3347,10 +3391,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       } catch (err: any) {
         if (disposed) return;
         isLoadingList = false;
-        if (isOfflineOrNetworkError(err)) {
-          plist = await mergeWithOfflineDrafts(plist);
-          if (disposed) return;
-        }
+        plist = await mergeWithOfflineDrafts(plist);
+        if (disposed) return;
         listError = plist.length
           ? ''
           : formatFotoweError(
@@ -3397,10 +3439,10 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         return;
       }
 
-      if (!visibleProjects.length) {
+      if (!visibleProjects.length && !plist.length) {
         stateEl.hidden = false;
         stateEl.className = 'pj-status-box';
-        stateEl.innerHTML = '<span>Belum ada project tersimpan untuk akun ini</span>';
+        stateEl.innerHTML = '<span>Belum ada project tersimpan di workspace</span>';
         return;
       }
 
@@ -3565,7 +3607,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
         d.querySelector('.tn')!.textContent = r.name;
         d.querySelector('.td')!.textContent =
-          `${r.n} artboard · ${r.photos} foto · Oleh ${r.owner_name || r.owner_email || 'Tim'}`;
+          `${r.n} artboard · ${r.photos} foto · Oleh ${r.owner_name || r.owner_email || 'ADMIN'}`;
         const cardColorLabel =
           (r.color_mode || r.colorMode) === 'grayscale' ? 'GRAYSCALE' : 'RGB';
         d.querySelector('.tf span')!.textContent =
@@ -3804,7 +3846,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             active: 0,
             artboards: [newAb('Artboard 1', size, hsz)],
             ownerUserId: me?.id ? Number(me.id) : undefined,
-            ownerName: me?.name || me?.email || 'Anda',
+            ownerName: me?.name || me?.email || 'ADMIN',
             ownerEmail: me?.email || '',
             isOwner: true,
             isEditor: false,
@@ -4527,7 +4569,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             active: 0,
             artboards: [newAb('Artboard 1', '4R', hsz)],
             ownerUserId: me?.id ? Number(me.id) : undefined,
-            ownerName: me?.name || me?.email || 'Anda',
+            ownerName: me?.name || me?.email || 'ADMIN',
             ownerEmail: me?.email || '',
             isOwner: true,
             isEditor: false,
