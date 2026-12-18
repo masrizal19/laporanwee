@@ -12,6 +12,8 @@ import {
   buildFotowePreviewUrl,
   getCachedProjectList,
   runWithConcurrency,
+  resolveProjectName,
+  isPlaceholderProjectName,
   FOTOWE_MAX_CONCURRENCY,
   FotoweArtboardPayload,
   FotoweColorMode,
@@ -2119,8 +2121,18 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
     function upsertSummary(m: FotoweProjectSummary) {
       const idx = plist.findIndex((x) => String(x.id) === String(m.id));
-      if (idx < 0) plist.unshift(m);
-      else plist[idx] = { ...plist[idx], ...m };
+      if (idx < 0) {
+        plist.unshift({ ...m, name: resolveProjectName(m, m.id) });
+      } else {
+        const existingName = plist[idx].name;
+        const incomingName = m.name;
+        const safeName = !isPlaceholderProjectName(incomingName)
+          ? incomingName.trim()
+          : !isPlaceholderProjectName(existingName)
+          ? existingName.trim()
+          : resolveProjectName(m, m.id);
+        plist[idx] = { ...plist[idx], ...m, name: safeName };
+      }
       plist.sort((a, b) => b.saved - a.saved);
     }
 
@@ -3193,7 +3205,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           renderProjectCardThumbnail(illEl, r);
         }
 
-        d.querySelector('.tn')!.textContent = r.name;
+        const cardProjectName = resolveProjectName(r, r.id);
+        d.querySelector('.tn')!.textContent = cardProjectName;
         d.querySelector('.td')!.textContent =
           `${r.n} artboard · ${r.photos} foto · Oleh ${r.owner_name || r.owner_email || 'Tim'}`;
         const cardColorLabel =

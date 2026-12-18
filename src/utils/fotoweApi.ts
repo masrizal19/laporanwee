@@ -972,6 +972,35 @@ function resolveFirstSlotPreviewUrl(artboards: FotoweArtboardPayload[], raw?: an
   return null;
 }
 
+export function isPlaceholderProjectName(val: unknown): boolean {
+  if (typeof val !== 'string') return true;
+  const clean = val.trim().toLowerCase();
+  return !clean || clean === 'project tanpa nama';
+}
+
+export function resolveProjectName(raw: any, projectId?: string | number | null): string {
+  const parsedData = parseJsonObject(raw?.data);
+  const candidates = [
+    raw?.nama,
+    raw?.name,
+    raw?.judul,
+    raw?.title,
+    parsedData?.nama,
+    parsedData?.name,
+    raw?.project_name,
+  ];
+  for (const cand of candidates) {
+    if (typeof cand === 'string') {
+      const trimmed = cand.trim();
+      if (trimmed && trimmed.toLowerCase() !== 'project tanpa nama') {
+        return trimmed;
+      }
+    }
+  }
+  const resolvedId = String(projectId ?? raw?.id ?? raw?.project_id ?? '').trim();
+  return resolvedId ? `Project #${resolvedId}` : 'Project #0';
+}
+
 function normalizeProjectSummary(
   raw: any,
   envelope?: any,
@@ -1008,7 +1037,8 @@ function normalizeProjectSummary(
 
   const access = resolveProjectAccess(raw, userOverride, envelope);
 
-  const rawName = String(raw?.name ?? raw?.title ?? '').trim();
+  const resolvedId = String(raw?.id ?? raw?.project_id ?? '').trim();
+  const resolvedName = resolveProjectName(raw, resolvedId);
   const resolvedColorMode = resolveColorMode(raw, envelope);
   const rawCanvas = parseJsonObject(raw?.canvas_json) ?? parseJsonObject(envelope?.project?.canvas_json);
   const resolvedDpi = Number(raw?.dpi ?? rawCanvas?.dpi) > 0 ? Number(raw?.dpi ?? rawCanvas?.dpi) : 300;
@@ -1046,8 +1076,8 @@ function normalizeProjectSummary(
   const ownerEmail = rawOwnerEmail || mappedUser?.email || '';
 
   return {
-    id: String(raw?.id ?? raw?.project_id ?? ''),
-    name: rawName || 'Project Tanpa Nama',
+    id: resolvedId,
+    name: resolvedName,
     dpi: resolvedDpi,
     color: resolvedColorMode,
     colorMode: resolvedColorMode,
@@ -1348,29 +1378,32 @@ function resolveListCacheKey(userOverride?: Partial<FotoweCurrentUser> | null): 
 function writeLightListStorageCache(items: FotoweProjectSummary[]): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    const compact = items.slice(0, 120).map((p) => ({
-      id: p.id,
-      name: p.name,
-      dpi: p.dpi,
-      colorMode: p.colorMode,
-      color_mode: p.color_mode,
-      paperSize: p.paperSize,
-      active: p.active,
-      n: p.n,
-      photos: p.photos,
-      thumbnail_url:
-        typeof p.thumbnail_url === 'string' && !p.thumbnail_url.startsWith('data:')
-          ? p.thumbnail_url
-          : null,
-      owner_user_id: p.owner_user_id,
-      owner_name: p.owner_name,
-      owner_email: p.owner_email,
-      can_edit: true,
-      can_delete: p.can_delete,
-      can_manage_permissions: p.can_manage_permissions,
-      visibility: p.visibility,
-      saved: p.saved,
-    }));
+    const compact = items.slice(0, 120).map((p) => {
+      const safeName = resolveProjectName(p, p.id);
+      return {
+        id: p.id,
+        name: safeName,
+        dpi: p.dpi,
+        colorMode: p.colorMode,
+        color_mode: p.color_mode,
+        paperSize: p.paperSize,
+        active: p.active,
+        n: p.n,
+        photos: p.photos,
+        thumbnail_url:
+          typeof p.thumbnail_url === 'string' && !p.thumbnail_url.startsWith('data:')
+            ? p.thumbnail_url
+            : null,
+        owner_user_id: p.owner_user_id,
+        owner_name: p.owner_name,
+        owner_email: p.owner_email,
+        can_edit: true,
+        can_delete: p.can_delete,
+        can_manage_permissions: p.can_manage_permissions,
+        visibility: p.visibility,
+        saved: p.saved,
+      };
+    });
     localStorage.setItem(
       FOTOWE_LIGHT_CACHE_STORAGE_KEY,
       JSON.stringify({ timestamp: Date.now(), items: compact })
@@ -1483,9 +1516,32 @@ export const fotoweApi = {
 
         // Do not wipe out cached cross-user projects if server temporarily returns empty while cache exists unless explicit empty
         if (normalized.length > 0) {
-          projectListCache.set(cacheKey, { data: normalized, timestamp: Date.now() });
-          writeLightListStorageCache(normalized);
-          return normalized;
+          const prevCacheMap = new Map<string, FotoweProjectSummary>();
+          const prevMem = projectListCache.get(cacheKey)?.data || [];
+          const prevDisk = readLightListStorageCache()?.data || [];
+          [...prevDisk, ...prevMem].forEach((cachedItem) => {
+            if (cachedItem?.id && !isPlaceholderProjectName(cachedItem.name)) {
+              prevCacheMap.set(String(cachedItem.id), cachedItem);
+            }
+          });
+
+          const merged = normalized.map((apiItem: FotoweProjectSummary) => {
+            const apiName = resolveProjectName(apiItem, apiItem.id);
+            const isApiFallbackOnly = apiName === `Project #${apiItem.id}`;
+            const cached = prevCacheMap.get(String(apiItem.id));
+            const cachedName = cached?.name ? cached.name.trim() : '';
+            const finalName =
+              !isApiFallbackOnly && !isPlaceholderProjectName(apiName)
+                ? apiName
+                : !isPlaceholderProjectName(cachedName) && cachedName !== `Project #${apiItem.id}`
+                ? cachedName
+                : apiName;
+            return finalName === apiItem.name ? apiItem : { ...apiItem, name: finalName };
+          });
+
+          projectListCache.set(cacheKey, { data: merged, timestamp: Date.now() });
+          writeLightListStorageCache(merged);
+          return merged;
         }
 
         const diskFallback = readLightListStorageCache();
@@ -1752,7 +1808,7 @@ export const fotoweApi = {
       } catch (err: any) {
         failed.push({
           id: item.id,
-          name: item.name || 'Project Tanpa Nama',
+          name: resolveProjectName(item, item.id),
           error: formatFotoweError(err, 'Gagal menyimpan project.'),
         });
       }
