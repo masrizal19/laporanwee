@@ -19,6 +19,7 @@ import {
   FotoweColorMode,
   FotowePermissionEntry,
   FotoweProjectDetail,
+  FotoweProjectImageEntry,
   FotoweProjectSummary,
   FotoweSaveProjectPayload,
   FotoweSlotPayload,
@@ -173,6 +174,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       src?: string | null;
       corsUrl?: string | null;
       thumbUrl?: string | null;
+      sourceType?: 'device' | 'wedrive';
+      dataUrl?: string | null;
       wedriveFileId?: string | number | null;
       path?: string | null;
       fileSize?: number;
@@ -253,6 +256,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         src: null,
         corsUrl: null,
         thumbUrl: null,
+        sourceType: 'device',
+        dataUrl: null,
         wedriveFileId: null,
         path: null,
         fileSize: 0,
@@ -1035,6 +1040,10 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             s.src = permanentUrl;
             s.corsUrl = uploaded.cors_url || permanentUrl;
             s.thumbUrl = uploaded.thumb_url || permanentUrl;
+            s.sourceType = s.sourceType || (s.wedriveFileId ? 'wedrive' : 'device');
+            if (isRemotePhotoUrl(permanentUrl)) {
+              s.dataUrl = null;
+            }
             s.fileSize = uploaded.file_size || s.fileSize;
           }
         });
@@ -1056,6 +1065,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         src: null,
         corsUrl: null,
         thumbUrl: null,
+        sourceType: 'device',
+        dataUrl: null,
         wedriveFileId: null,
         path: null,
         fileSize: o.blob.size,
@@ -1164,6 +1175,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         src: s.src ?? s.photoUrl,
         corsUrl: s.corsUrl,
         thumbUrl: s.thumbUrl,
+        sourceType: s.sourceType || (s.wedriveFileId ? 'wedrive' : 'device'),
+        dataUrl: s.dataUrl ?? null,
         wedriveFileId: s.wedriveFileId,
         path: s.path,
         fileSize: s.fileSize,
@@ -1790,6 +1803,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       src?: string | null;
       corsUrl?: string | null;
       thumbUrl?: string | null;
+      sourceType?: 'device' | 'wedrive';
+      dataUrl?: string | null;
       wedriveFileId?: string | number | null;
       path?: string | null;
       fileSize?: number;
@@ -1842,6 +1857,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           src: s.src ?? s.photoUrl,
           corsUrl: s.corsUrl,
           thumbUrl: s.thumbUrl,
+          sourceType: s.sourceType || (s.wedriveFileId ? 'wedrive' : 'device'),
+          dataUrl: s.dataUrl ?? null,
           wedriveFileId: s.wedriveFileId,
           path: s.path,
           fileSize: s.fileSize,
@@ -1909,6 +1926,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           src: c.src ?? c.photoUrl,
           corsUrl: c.corsUrl,
           thumbUrl: c.thumbUrl,
+          sourceType: c.sourceType || (c.wedriveFileId ? 'wedrive' : 'device'),
+          dataUrl: c.dataUrl ?? null,
           wedriveFileId: c.wedriveFileId,
           path: c.path,
           fileSize: c.fileSize,
@@ -2065,10 +2084,10 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         const limit = Math.max(L.n, b.slots.length);
         for (let idx = 0; idx < limit; idx++) {
           const x = b.slots[idx];
-          if (x && (x.img || x.photoUrl || x.imageUrl || x.src || x.photoId)) {
+          if (x && (x.img || x.photoUrl || x.imageUrl || x.src || x.dataUrl || x.photoId || x.wedriveFileId)) {
             photoCount++;
             if (!firstPhotoUrl) {
-              firstPhotoUrl = x.photoUrl || x.imageUrl || x.src || x.thumbUrl || null;
+              firstPhotoUrl = x.photoUrl || x.imageUrl || x.src || x.thumbUrl || x.dataUrl || null;
             }
           }
         }
@@ -2136,6 +2155,20 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       plist.sort((a, b) => b.saved - a.saved);
     }
 
+    function blobToDataUrl(blob: Blob): Promise<string | null> {
+      return new Promise((resolve) => {
+        try {
+          const reader = new FileReader();
+          reader.onload = () =>
+            resolve(typeof reader.result === 'string' ? reader.result : null);
+          reader.onerror = () => resolve(null);
+          reader.readAsDataURL(blob);
+        } catch {
+          resolve(null);
+        }
+      });
+    }
+
     async function ensureAllSlotsUploaded(targetProj: ProjectData): Promise<void> {
       const uploadsToWait: Array<Promise<void>> = [];
       const inFlightImgUploads = new Map<HTMLImageElement, Promise<void>>();
@@ -2145,17 +2178,26 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         for (const s of b.slots) {
           if (!s) continue;
           const existingUrl = s.photoUrl || s.imageUrl || s.src || null;
-          if (isRemotePhotoUrl(existingUrl)) continue;
+          if (isRemotePhotoUrl(existingUrl)) {
+            s.dataUrl = null;
+            continue;
+          }
 
-          const isDataUrl = typeof existingUrl === 'string' && existingUrl.startsWith('data:image/');
+          const inlineDataUrl =
+            s.dataUrl && s.dataUrl.startsWith('data:image/')
+              ? s.dataUrl
+              : typeof existingUrl === 'string' && existingUrl.startsWith('data:image/')
+              ? existingUrl
+              : null;
+          const isDataUrl = Boolean(inlineDataUrl);
           if (!s.img && !s.blob && !isDataUrl) continue;
 
           if (s.img && inFlightImgUploads.has(s.img)) {
             uploadsToWait.push(inFlightImgUploads.get(s.img)!);
             continue;
           }
-          if (isDataUrl && existingUrl && inFlightDataUploads.has(existingUrl)) {
-            uploadsToWait.push(inFlightDataUploads.get(existingUrl)!);
+          if (inlineDataUrl && inFlightDataUploads.has(inlineDataUrl)) {
+            uploadsToWait.push(inFlightDataUploads.get(inlineDataUrl)!);
             continue;
           }
 
@@ -2163,7 +2205,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             let uploadBlob: Blob | null = s.blob || null;
             const origBlob = s.blob || null;
             const origImg = s.img || null;
-            const origDataUrl = isDataUrl ? existingUrl : null;
+            const origDataUrl = inlineDataUrl;
 
             // Compress large raw images or convert base64 data:image/* to JPEG 0.85 so payload stays < 1.5 MB
             if (origImg) {
@@ -2192,31 +2234,64 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               }
             }
 
-            if (!uploadBlob) return;
+            if (!uploadBlob) {
+              if ((s.sourceType || (s.wedriveFileId ? 'wedrive' : 'device')) === 'device' && origDataUrl) {
+                s.dataUrl = origDataUrl;
+              }
+              return;
+            }
 
             const uploadName = (s.name || 'foto.jpg').replace(/\.png$/i, '.jpg');
-            const uploaded = await ensureBlobUpload(uploadBlob, uploadName);
-            const permanentUrl = uploaded.url || uploaded.file_url || uploaded.cors_url || null;
-            s.photoId = uploaded.photo_id || s.photoId || null;
-            s.photoUrl = permanentUrl;
-            s.imageUrl = permanentUrl;
-            s.src = permanentUrl;
-            s.corsUrl = uploaded.cors_url || permanentUrl;
-            s.thumbUrl = uploaded.thumb_url || permanentUrl;
-            s.fileSize = uploaded.file_size || uploadBlob.size;
+            let permanentUrl: string | null = null;
+            let uploaded: UploadedFotowePhoto | null = null;
+            try {
+              uploaded = await ensureBlobUpload(uploadBlob, uploadName);
+              permanentUrl = uploaded.url || uploaded.file_url || uploaded.cors_url || null;
+            } catch {
+              uploaded = null;
+              permanentUrl = null;
+            }
 
-            applyUploadMetadataToAllMatchingSlots(
-              { blob: origBlob || uploadBlob, img: origImg, dataUrl: origDataUrl },
-              uploaded,
-              targetProj
-            );
-            if (origBlob && origBlob !== uploadBlob) {
-              applyUploadMetadataToAllMatchingSlots({ blob: uploadBlob }, uploaded, targetProj);
+            if (uploaded && isRemotePhotoUrl(permanentUrl)) {
+              s.photoId = uploaded.photo_id || s.photoId || null;
+              s.photoUrl = permanentUrl;
+              s.imageUrl = permanentUrl;
+              s.src = permanentUrl;
+              s.corsUrl = uploaded.cors_url || permanentUrl;
+              s.thumbUrl = uploaded.thumb_url || permanentUrl;
+              s.dataUrl = null;
+              s.fileSize = uploaded.file_size || uploadBlob.size;
+
+              applyUploadMetadataToAllMatchingSlots(
+                { blob: origBlob || uploadBlob, img: origImg, dataUrl: origDataUrl },
+                uploaded,
+                targetProj
+              );
+              if (origBlob && origBlob !== uploadBlob) {
+                applyUploadMetadataToAllMatchingSlots({ blob: uploadBlob }, uploaded, targetProj);
+              }
+            } else if ((s.sourceType || (s.wedriveFileId ? 'wedrive' : 'device')) === 'device') {
+              // Fallback: include compact data_url ONLY for new device photos that do not yet have a server URL
+              const fallbackDataUrl = (await blobToDataUrl(uploadBlob)) || origDataUrl;
+              if (fallbackDataUrl) {
+                targetProj.artboards.forEach((tb) => {
+                  tb.slots.forEach((ts) => {
+                    if (!ts) return;
+                    const matches =
+                      (origBlob && ts.blob === origBlob) ||
+                      (uploadBlob && ts.blob === uploadBlob) ||
+                      (origImg && ts.img === origImg);
+                    if (matches && !isRemotePhotoUrl(ts.photoUrl || ts.imageUrl || ts.src || null)) {
+                      ts.dataUrl = fallbackDataUrl;
+                    }
+                  });
+                });
+              }
             }
           })();
 
           if (s.img) inFlightImgUploads.set(s.img, task);
-          if (isDataUrl && existingUrl) inFlightDataUploads.set(existingUrl, task);
+          if (inlineDataUrl) inFlightDataUploads.set(inlineDataUrl, task);
           uploadsToWait.push(task);
         }
       }
@@ -2226,23 +2301,79 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       }
     }
 
-    function serializeArtboards(targetProj: ProjectData): FotoweArtboardPayload[] {
-      return targetProj.artboards.map((b) => {
+    function buildImagesAndArtboardsPayload(targetProj: ProjectData): {
+      artboards: FotoweArtboardPayload[];
+      images: FotoweProjectImageEntry[];
+      photoCount: number;
+    } {
+      const images: FotoweProjectImageEntry[] = [];
+      const imageIndexMap = new Map<string, number>();
+      let photoCount = 0;
+
+      const artboards = targetProj.artboards.map((b) => {
         const L = layout(P[b.t] || P['4R'], S[b.s] || S[1]);
         const maxSlots = Math.max(L.n, b.slots.length);
         const mappedSlots: FotoweSlotPayload[] = [];
         for (let idx = 0; idx < maxSlots; idx++) {
           const s = b.slots[idx];
           const resolvedUrl = s ? (s.photoUrl || s.imageUrl || s.src || null) : null;
-          if (s && (s.img || s.status === 'filled') && (s.photoId || resolvedUrl || s.wedriveFileId)) {
+          const remoteUrl = isRemotePhotoUrl(resolvedUrl) ? resolvedUrl : null;
+          const slotSourceType: 'device' | 'wedrive' =
+            s?.sourceType || (s?.wedriveFileId ? 'wedrive' : 'device');
+          const inlineFallbackDataUrl =
+            !remoteUrl && slotSourceType === 'device'
+              ? s?.dataUrl && s.dataUrl.startsWith('data:image/')
+                ? s.dataUrl
+                : typeof resolvedUrl === 'string' && resolvedUrl.startsWith('data:image/')
+                ? resolvedUrl
+                : null
+              : null;
+
+          if (
+            s &&
+            (s.img || s.status === 'filled') &&
+            (s.photoId || remoteUrl || s.wedriveFileId || inlineFallbackDataUrl)
+          ) {
+            photoCount++;
+            const effectiveUrl = remoteUrl || inlineFallbackDataUrl || null;
+            const dedupeKey = s.wedriveFileId
+              ? `wd:${String(s.wedriveFileId)}`
+              : s.photoId
+              ? `pid:${String(s.photoId)}`
+              : remoteUrl
+              ? `url:${remoteUrl}`
+              : inlineFallbackDataUrl
+              ? `data:${inlineFallbackDataUrl.slice(0, 64)}:${inlineFallbackDataUrl.length}`
+              : `slot:${b.id}:${idx}`;
+
+            let imIdx = imageIndexMap.get(dedupeKey);
+            if (imIdx === undefined) {
+              imIdx = images.length;
+              imageIndexMap.set(dedupeKey, imIdx);
+              images.push({
+                im: imIdx,
+                source_type: slotSourceType,
+                wedrive_file_id: s.wedriveFileId ?? null,
+                photo_id: s.photoId ?? null,
+                url: remoteUrl,
+                path: s.path ?? null,
+                name: s.name || 'foto.jpg',
+                file_size: s.fileSize || (s.blob ? s.blob.size : 0),
+                ...(inlineFallbackDataUrl ? { data_url: inlineFallbackDataUrl } : {}),
+              });
+            }
+
             mappedSlots.push({
               slot_index: idx,
+              im: imIdx,
+              source_type: slotSourceType,
               photo_id: s.photoId ?? null,
-              photo_url: resolvedUrl,
-              url: resolvedUrl,
-              imageUrl: resolvedUrl,
-              cors_url: s.corsUrl ?? resolvedUrl,
-              thumb_url: s.thumbUrl ?? resolvedUrl,
+              photo_url: effectiveUrl,
+              url: effectiveUrl,
+              imageUrl: effectiveUrl,
+              cors_url: s.corsUrl ?? remoteUrl,
+              thumb_url: s.thumbUrl ?? remoteUrl,
+              ...(inlineFallbackDataUrl ? { data_url: inlineFallbackDataUrl } : {}),
               wedrive_file_id: s.wedriveFileId ?? null,
               path: s.path ?? null,
               name: s.name || 'foto.jpg',
@@ -2282,6 +2413,12 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           slots: mappedSlots,
         };
       });
+
+      return { artboards, images, photoCount };
+    }
+
+    function serializeArtboards(targetProj: ProjectData): FotoweArtboardPayload[] {
+      return buildImagesAndArtboardsPayload(targetProj).artboards;
     }
 
     function getActiveProjectId(target: ProjectData | null): string | number {
@@ -2299,7 +2436,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       if (coverData) {
         targetProj.thumbnailUrl = coverData;
       }
-      const artboardsPayload = serializeArtboards(targetProj);
+      const {
+        artboards: artboardsPayload,
+        images: imagesPayload,
+        photoCount,
+      } = buildImagesAndArtboardsPayload(targetProj);
       const activeAb = targetProj.artboards[targetProj.active] || targetProj.artboards[0];
       const paperSize = activeAb?.t || '4R';
       const activePaper = P[paperSize] || P['4R'];
@@ -2324,6 +2465,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         shared_editors: selectedEditors,
         permissions: targetProj.permissions || [],
         artboards: artboardsPayload,
+        images: imagesPayload,
       });
 
       return {
@@ -2363,10 +2505,12 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         paper_size: paperSize,
         paperSize,
         artboard_count: artboardsPayload.length,
+        photo_count: photoCount,
         canvas_json: canvasJsonString,
         active: targetProj.active,
         thumbnail_url: coverData || targetProj.thumbnailUrl || null,
         artboards: artboardsPayload,
+        images: imagesPayload,
         permissions: targetProj.permissions || [],
         isRemotePersisted: targetProj.isRemotePersisted,
         isOwner: targetProj.isOwner,
@@ -2423,6 +2567,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       const pid = getActiveProjectId(targetProj);
       if (!pid || !artboardsPayload.length) return;
       const collectedAssets: Array<{
+        source_type?: 'device' | 'wedrive';
         wedrive_file_id?: string | number | null;
         url: string;
         path?: string | null;
@@ -2436,13 +2581,14 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       artboardsPayload.forEach((b) => {
         b.slots.forEach((s) => {
           const url = s.photo_url || s.url || s.imageUrl || '';
-          if (s.status === 'filled' && (s.wedrive_file_id || url)) {
+          if (s.status === 'filled' && (s.wedrive_file_id || isRemotePhotoUrl(url))) {
             collectedAssets.push({
+              source_type: s.source_type || (s.wedrive_file_id ? 'wedrive' : 'device'),
               wedrive_file_id: s.wedrive_file_id ?? null,
-              url: url || '',
+              url: isRemotePhotoUrl(url) ? url : '',
               path: s.path ?? null,
-              cors_url: s.cors_url ?? url ?? null,
-              thumb_url: s.thumb_url ?? url ?? null,
+              cors_url: s.cors_url ?? (isRemotePhotoUrl(url) ? url : null),
+              thumb_url: s.thumb_url ?? (isRemotePhotoUrl(url) ? url : null),
               name: s.name || 'foto.jpg',
               file_size: s.file_size || 0,
               slot_index: s.slot_index,
@@ -2627,10 +2773,10 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       s: SlotState,
       fallbackThumbUrl?: string | null
     ): Promise<{ img: HTMLImageElement; name: string; blob: Blob | null } | null> {
-      const primaryUrl = s.photoUrl || s.imageUrl || s.src || null;
+      const primaryUrl = s.photoUrl || s.imageUrl || s.src || s.dataUrl || null;
       const candidateUrls = Array.from(
         new Set(
-          [primaryUrl, s.corsUrl, s.thumbUrl, fallbackThumbUrl].filter((u): u is string =>
+          [primaryUrl, s.corsUrl, s.thumbUrl, s.dataUrl, fallbackThumbUrl].filter((u): u is string =>
             Boolean(u && u.trim())
           )
         )
@@ -2689,7 +2835,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         const slotsToLoad: Array<{ slotIdx: number; slot: SlotState }> = [];
         targetAb.slots.forEach((s, slotIdx) => {
           if (!s || s.img) return;
-          const slotUrl = s.photoUrl || s.imageUrl || s.src || s.corsUrl || s.thumbUrl || null;
+          const slotUrl = s.photoUrl || s.imageUrl || s.src || s.corsUrl || s.thumbUrl || s.dataUrl || null;
           if (s.status === 'filled' || s.photoId || slotUrl) {
             slotsToLoad.push({ slotIdx, slot: s });
           }
@@ -2701,7 +2847,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         const tasks = slotsToLoad.map(({ slot }) => async () => {
           if (disposed || slot.img) return;
           const slotUrl =
-            slot.photoUrl || slot.imageUrl || slot.src || targetProj.thumbnailUrl || null;
+            slot.photoUrl || slot.imageUrl || slot.src || slot.dataUrl || targetProj.thumbnailUrl || null;
           const cacheKey = slotUrl
             ? `url:${slotUrl}`
             : slot.photoId
@@ -2809,12 +2955,12 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           const fromImgArr =
             typeof imgObj === 'string'
               ? imgObj
-              : imgObj?.url ?? imgObj?.file_url ?? imgObj?.mirror_url ?? null;
-          const fromSlot = q ? resolveSlotImgUrl(q) : null;
+              : imgObj?.url ?? imgObj?.file_url ?? imgObj?.mirror_url ?? imgObj?.data_url ?? null;
+          const fromSlot = q ? resolveSlotImgUrl(q) || q.data_url || null : null;
           const hasMediaRef = Boolean(
             q &&
               q.status !== 'empty' &&
-              (q.photo_id || fromImgArr || fromSlot || typeof q.im === 'number' || q.wedrive_file_id || q.status === 'filled')
+              (q.photo_id || fromImgArr || fromSlot || typeof q.im === 'number' || q.wedrive_file_id || q.data_url || q.status === 'filled')
           );
 
           if (hasMediaRef && q) {
@@ -2835,6 +2981,16 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
             const resolvedUrl =
               fromImgArr || fromSlot || fromAsset || detail.thumbnail_url || null;
+            const slotSourceType: 'device' | 'wedrive' =
+              q.source_type === 'wedrive' || imgObj?.source_type === 'wedrive' || matchedAsset?.source_type === 'wedrive' || q.wedrive_file_id
+                ? 'wedrive'
+                : 'device';
+            const slotDataUrl =
+              !isRemotePhotoUrl(resolvedUrl) &&
+              typeof (q.data_url || imgObj?.data_url || resolvedUrl) === 'string' &&
+              String(q.data_url || imgObj?.data_url || resolvedUrl).startsWith('data:image/')
+                ? String(q.data_url || imgObj?.data_url || resolvedUrl)
+                : null;
 
             const rawZ = q.z ?? q.zoom ?? q.scale;
             const zVal = typeof rawZ === 'number' ? rawZ : Number(rawZ ?? 1) || 1;
@@ -2847,15 +3003,17 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               img: null,
               name: q.name || imgObj?.name || 'foto.jpg',
               blob: null,
-              photoId: q.photo_id ?? null,
+              photoId: q.photo_id ?? imgObj?.photo_id ?? null,
               photoUrl: resolvedUrl,
               imageUrl: resolvedUrl,
               src: resolvedUrl,
               corsUrl: q.cors_url ?? resolvedUrl,
               thumbUrl: q.thumb_url ?? resolvedUrl,
-              wedriveFileId: q.wedrive_file_id ?? matchedAsset?.wedrive_file_id ?? null,
-              path: q.path ?? matchedAsset?.path ?? null,
-              fileSize: q.file_size || matchedAsset?.file_size || 0,
+              sourceType: slotSourceType,
+              dataUrl: slotDataUrl,
+              wedriveFileId: q.wedrive_file_id ?? imgObj?.wedrive_file_id ?? matchedAsset?.wedrive_file_id ?? null,
+              path: q.path ?? imgObj?.path ?? matchedAsset?.path ?? null,
+              fileSize: q.file_size || imgObj?.file_size || matchedAsset?.file_size || 0,
               z: zVal,
               ox: oxVal,
               oy: oyVal,
@@ -3756,6 +3914,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
                 src: x.src ?? x.photoUrl,
                 corsUrl: x.corsUrl,
                 thumbUrl: x.thumbUrl,
+                sourceType: x.sourceType || (x.wedriveFileId ? 'wedrive' : 'device'),
+                dataUrl: x.dataUrl ?? null,
                 wedriveFileId: x.wedriveFileId,
                 path: x.path,
                 fileSize: x.fileSize,
@@ -3930,6 +4090,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         activeSlot.src = fileUrl;
         activeSlot.corsUrl = corsTarget;
         activeSlot.thumbUrl = photo?.thumb_url || fileUrl;
+        activeSlot.sourceType = 'wedrive';
+        activeSlot.dataUrl = null;
         activeSlot.wedriveFileId = photo?.wedrive_file_id ?? null;
         activeSlot.path = photo?.path ?? null;
         if (photo?.file_size) activeSlot.fileSize = photo.file_size;
@@ -3943,6 +4105,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               projectId: activePid,
               assets: [
                 {
+                  source_type: 'wedrive',
                   wedrive_file_id: photo?.wedrive_file_id ?? null,
                   url: fileUrl,
                   path: photo?.path ?? null,
