@@ -12,91 +12,8 @@ interface CacheEntry<T = any> {
 const memoryCache = new Map<string, CacheEntry>();
 const inFlightRequests = new Map<string, Promise<any>>();
 const TTL = 120000; // 2 menit cache aktif
-const MAX_MEMORY_ENTRIES = 60;
-const MAX_STORAGE_ENTRY_CHARS = 180000; // ~180 KB maks per entry localStorage
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
 export const UPLOAD_REQUEST_TIMEOUT_MS = 60000;
-
-function setMemoryCacheEntry<T>(key: string, data: T, timestamp: number = Date.now()): void {
-  if (memoryCache.has(key)) {
-    memoryCache.delete(key);
-  }
-  const now = Date.now();
-  for (const [k, entry] of memoryCache.entries()) {
-    if (now - entry.timestamp > TTL * 3) {
-      memoryCache.delete(k);
-    }
-  }
-  while (memoryCache.size >= MAX_MEMORY_ENTRIES) {
-    const oldestKey = memoryCache.keys().next().value;
-    if (!oldestKey) break;
-    memoryCache.delete(oldestKey);
-  }
-  memoryCache.set(key, { data, timestamp });
-}
-
-function containsHeavyBase64(serialized: string): boolean {
-  const idx = serialized.indexOf('data:image/');
-  if (idx === -1) return false;
-  // Izinkan thumbnail kecil (< 16KB), blokir base64 berulang/besar
-  return serialized.length > 24000 || serialized.indexOf('data:image/', idx + 12) !== -1;
-}
-
-export function pruneStorageCache(maxCacheKeys = 24, maxEntryChars = MAX_STORAGE_ENTRY_CHARS): void {
-  try {
-    const cacheKeys: Array<{ key: string; size: number }> = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (!key || !key.startsWith('cache_')) continue;
-      const val = localStorage.getItem(key) || '';
-      if (val.length > maxEntryChars || containsHeavyBase64(val)) {
-        cacheKeys.push({ key, size: -1 });
-      } else {
-        cacheKeys.push({ key, size: val.length });
-      }
-    }
-
-    const kept: Array<{ key: string; size: number }> = [];
-    for (const item of cacheKeys) {
-      if (item.size < 0) {
-        localStorage.removeItem(item.key);
-      } else {
-        kept.push(item);
-      }
-    }
-
-    if (kept.length > maxCacheKeys) {
-      const excess = kept.length - maxCacheKeys;
-      for (let i = 0; i < excess; i++) {
-        localStorage.removeItem(kept[i].key);
-      }
-    }
-  } catch {
-    // ignore storage errors
-  }
-}
-
-function safeWriteStorageCache(storageKey: string, data: unknown): void {
-  const fullKey = `cache_${storageKey}`;
-  try {
-    const serialized = JSON.stringify(data);
-    if (!serialized || serialized.length > MAX_STORAGE_ENTRY_CHARS || containsHeavyBase64(serialized)) {
-      localStorage.removeItem(fullKey);
-      return;
-    }
-    localStorage.setItem(fullKey, serialized);
-  } catch (e: any) {
-    try {
-      pruneStorageCache(12, 100000);
-      const serialized = JSON.stringify(data);
-      if (serialized && serialized.length <= MAX_STORAGE_ENTRY_CHARS && !containsHeavyBase64(serialized)) {
-        localStorage.setItem(fullKey, serialized);
-      }
-    } catch {
-      console.warn(`[apiCache] Gagal menyimpan backup ${fullKey}:`, e);
-    }
-  }
-}
 
 /**
  * Fetch wrapper with AbortController timeout support + external signal forwarding
@@ -154,7 +71,7 @@ export const fetchWithTimeout = async (
 
 /**
  * Fetch data dengan in-memory cache, in-flight request deduplication,
- * timeout protection, dan backup persistent storage yang dibatasi ukurannya.
+ * timeout protection, dan backup persistent storage.
  */
 export const fetchWithCache = async <T = any>(
   url: string,
@@ -177,8 +94,6 @@ export const fetchWithCache = async <T = any>(
   const mem = memoryCache.get(url);
   const now = Date.now();
   if (mem && now - mem.timestamp < ttlMs) {
-    memoryCache.delete(url);
-    memoryCache.set(url, mem);
     return mem.data;
   }
 
@@ -187,12 +102,8 @@ export const fetchWithCache = async <T = any>(
     try {
       const backup = localStorage.getItem(`cache_${storageKey}`);
       if (backup) {
-        if (backup.length > MAX_STORAGE_ENTRY_CHARS || containsHeavyBase64(backup)) {
-          localStorage.removeItem(`cache_${storageKey}`);
-        } else {
-          const parsed = JSON.parse(backup);
-          setMemoryCacheEntry(url, parsed, now);
-        }
+        const parsed = JSON.parse(backup);
+        memoryCache.set(url, { data: parsed, timestamp: now });
       }
     } catch (e) {
       console.warn(`[apiCache] Gagal membaca backup cache_${storageKey}:`, e);
@@ -211,9 +122,13 @@ export const fetchWithCache = async <T = any>(
       const res = await fetchWithTimeout(url, reqOptions, DEFAULT_REQUEST_TIMEOUT_MS);
       const json = await res.json();
       if (json && json.success !== false) {
-        setMemoryCacheEntry(url, json, Date.now());
+        memoryCache.set(url, { data: json, timestamp: Date.now() });
         if (storageKey) {
-          safeWriteStorageCache(storageKey, json);
+          try {
+            localStorage.setItem(`cache_${storageKey}`, JSON.stringify(json));
+          } catch (e) {
+            console.warn(`[apiCache] Gagal menyimpan backup cache_${storageKey}:`, e);
+          }
         }
         return json;
       }
@@ -239,8 +154,6 @@ export const fetchWithCache = async <T = any>(
 export const getCachedData = <T = any>(url: string, storageKey?: string): T | null => {
   const mem = memoryCache.get(url);
   if (mem) {
-    memoryCache.delete(url);
-    memoryCache.set(url, mem);
     return mem.data;
   }
 
@@ -248,12 +161,8 @@ export const getCachedData = <T = any>(url: string, storageKey?: string): T | nu
     try {
       const backup = localStorage.getItem(`cache_${storageKey}`);
       if (backup) {
-        if (backup.length > MAX_STORAGE_ENTRY_CHARS || containsHeavyBase64(backup)) {
-          localStorage.removeItem(`cache_${storageKey}`);
-          return null;
-        }
         const parsed = JSON.parse(backup);
-        setMemoryCacheEntry(url, parsed, Date.now());
+        memoryCache.set(url, { data: parsed, timestamp: Date.now() });
         return parsed;
       }
     } catch (_) {}
@@ -267,9 +176,11 @@ export const getCachedData = <T = any>(url: string, storageKey?: string): T | nu
  */
 export const setCachedData = <T = any>(url: string, data: T, storageKey?: string): void => {
   if (data !== undefined && data !== null) {
-    setMemoryCacheEntry(url, data, Date.now());
+    memoryCache.set(url, { data, timestamp: Date.now() });
     if (storageKey) {
-      safeWriteStorageCache(storageKey, data);
+      try {
+        localStorage.setItem(`cache_${storageKey}`, JSON.stringify(data));
+      } catch (_) {}
     }
   }
 };
@@ -310,5 +221,4 @@ export default {
   getCachedData,
   setCachedData,
   invalidateCache,
-  pruneStorageCache,
 };

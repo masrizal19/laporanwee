@@ -1,13 +1,11 @@
 import { buildApiUrl } from './api';
 import {
   fetchWithTimeout,
-  pruneStorageCache,
   DEFAULT_REQUEST_TIMEOUT_MS,
   UPLOAD_REQUEST_TIMEOUT_MS,
 } from './apiCache';
 
 const FOTOWE_API_BASE = 'https://api-laporanwe.mkverse.my.id/api/fotowe';
-export const FOTOWE_PREVIEW_CACHE_ENDPOINT = `${FOTOWE_API_BASE}/preview_cache.php`;
 
 export const getActiveToken = (): string => {
   try {
@@ -82,7 +80,6 @@ export function getCurrentFotoweUser(override?: Partial<FotoweCurrentUser> | nul
 export interface FotoweSlotPayload {
   slot_index: number;
   photo_id?: number | null;
-  full_url?: string | null;
   photo_url?: string | null;
   photoUrl?: string | null;
   imageUrl?: string | null;
@@ -92,7 +89,6 @@ export interface FotoweSlotPayload {
   src?: string | null;
   cors_url?: string | null;
   thumb_url?: string | null;
-  preview_url?: string | null;
   name?: string;
   file_size?: number;
   z: number;
@@ -133,7 +129,6 @@ export interface FotoweProjectSummary {
   n: number;
   photos: number;
   thumbnail_url?: string | null;
-  preview_url?: string | null;
   fallback_preview_url?: string | null;
   artboards?: FotoweArtboardPayload[];
   visibility?: 'workspace' | 'private';
@@ -235,46 +230,6 @@ function normalizeAssetUrl(rawUrl?: string | null): string | null {
     return clean;
   }
   return `https://api-laporanwe.mkverse.my.id/${clean.replace(/^\/+/, '')}`;
-}
-
-export function isFotowePreviewCacheUrl(rawUrl?: string | null): boolean {
-  if (!rawUrl || typeof rawUrl !== 'string') return false;
-  return /\/preview_cache\.php(?:\?|$)/i.test(rawUrl);
-}
-
-export function unwrapFotoweOriginalUrl(rawUrl?: string | null): string | null {
-  let current = normalizeAssetUrl(rawUrl);
-  if (!current) return null;
-  for (let depth = 0; depth < 3; depth++) {
-    if (!isFotowePreviewCacheUrl(current)) break;
-    try {
-      const parsed = new URL(current, FOTOWE_API_BASE);
-      const srcParam = parsed.searchParams.get('src');
-      if (!srcParam) break;
-      const next = normalizeAssetUrl(srcParam);
-      if (!next || next === current) break;
-      current = next;
-    } catch {
-      break;
-    }
-  }
-  return current;
-}
-
-export function buildFotowePreviewUrl(
-  rawUrl?: string | null,
-  width = 320,
-  quality = 62
-): string | null {
-  const original = unwrapFotoweOriginalUrl(rawUrl);
-  if (!original) return null;
-  if (original.startsWith('data:') || original.startsWith('blob:')) {
-    return original;
-  }
-  if (!/^https?:\/\//i.test(original)) {
-    return original;
-  }
-  return `${FOTOWE_PREVIEW_CACHE_ENDPOINT}?src=${encodeURIComponent(original)}&w=${width}&q=${quality}&stream=1`;
 }
 
 function parseJsonObject(input: unknown): Record<string, any> | null {
@@ -384,14 +339,11 @@ function extractSlotUrl(q: any): string | null {
   if (!q || typeof q !== 'object') return null;
   const nestedImg =
     q.image && typeof q.image === 'object'
-      ? q.image.full_url ?? q.image.url ?? q.image.src ?? q.image.imageUrl ?? q.image.photo_url ?? null
+      ? q.image.url ?? q.image.src ?? q.image.imageUrl ?? q.image.photo_url ?? null
       : typeof q.image === 'string'
       ? q.image
       : null;
   const raw =
-    q.full_url ??
-    q.original_url ??
-    q.highres_url ??
     q.photo_url ??
     q.photoUrl ??
     q.imageUrl ??
@@ -401,10 +353,9 @@ function extractSlotUrl(q: any): string | null {
     q.url ??
     q.src ??
     q.previewUrl ??
-    q.preview_url ??
     q.thumb_url ??
     null;
-  return unwrapFotoweOriginalUrl(raw);
+  return normalizeAssetUrl(raw);
 }
 
 function extractSlotsCollection(slotsInput: unknown): any[] | null {
@@ -720,13 +671,8 @@ function normalizeArtboardsPayload(rawArtboards: any[], fallbackPaper: string): 
       slots: rawSlots.map((q: any, slotIdx: number) => {
         const resolvedUrl = extractSlotUrl(q);
         const resolvedPhotoId = q?.photo_id != null && Number(q.photo_id) > 0 ? Number(q.photo_id) : null;
-        const resolvedCorsUrl = unwrapFotoweOriginalUrl(q?.cors_url ?? null) ?? resolvedUrl;
-        const previewFallbackBase =
-          resolvedUrl ||
-          (resolvedPhotoId ? buildApiUrl(`/fotowe/file.php?id=${encodeURIComponent(String(resolvedPhotoId))}`) : null);
-        const explicitPreview = normalizeAssetUrl(q?.preview_url ?? q?.thumb_url ?? null);
-        const resolvedThumbUrl =
-          buildFotowePreviewUrl(previewFallbackBase || explicitPreview, 320, 62) ?? explicitPreview;
+        const resolvedCorsUrl = normalizeAssetUrl(q?.cors_url ?? null) ?? resolvedUrl;
+        const resolvedThumbUrl = normalizeAssetUrl(q?.thumb_url ?? null) ?? resolvedUrl;
         const isFilled =
           q?.status === 'filled'
             ? Boolean(resolvedPhotoId || resolvedUrl)
@@ -742,7 +688,6 @@ function normalizeArtboardsPayload(rawArtboards: any[], fallbackPaper: string): 
         return {
           slot_index: typeof q?.slot_index === 'number' ? q.slot_index : Number(q?.slot_index ?? slotIdx),
           photo_id: resolvedPhotoId,
-          full_url: resolvedUrl,
           photo_url: resolvedUrl,
           photoUrl: resolvedUrl,
           imageUrl: resolvedUrl,
@@ -751,7 +696,6 @@ function normalizeArtboardsPayload(rawArtboards: any[], fallbackPaper: string): 
           src: resolvedUrl,
           cors_url: resolvedCorsUrl,
           thumb_url: resolvedThumbUrl,
-          preview_url: resolvedThumbUrl,
           name: typeof q?.name === 'string' ? q.name : typeof q?.photo_name === 'string' ? q.photo_name : '',
           file_size: Number(q?.file_size ?? 0) || 0,
           z: zoomVal,
@@ -768,25 +712,14 @@ function normalizeArtboardsPayload(rawArtboards: any[], fallbackPaper: string): 
 }
 
 function resolveFirstSlotPreviewUrl(artboards: FotoweArtboardPayload[], raw?: any): string | null {
-  const explicit = normalizeAssetUrl(
-    raw?.fallback_preview_url ?? raw?.fallbackPreviewUrl ?? raw?.preview_url ?? null
-  );
-  if (explicit) return buildFotowePreviewUrl(explicit, 320, 62) ?? explicit;
+  const explicit = normalizeAssetUrl(raw?.fallback_preview_url ?? raw?.fallbackPreviewUrl ?? null);
+  if (explicit) return explicit;
   for (const ab of artboards) {
     for (const sl of ab.slots || []) {
-      const origCandidate = unwrapFotoweOriginalUrl(
-        sl.full_url ?? sl.photo_url ?? sl.imageUrl ?? sl.url ?? sl.src ?? null
-      );
-      if (origCandidate) {
-        return buildFotowePreviewUrl(origCandidate, 320, 62) ?? origCandidate;
-      }
-      if (sl.preview_url || sl.thumb_url) {
-        const prev = normalizeAssetUrl(sl.preview_url ?? sl.thumb_url);
-        if (prev) return buildFotowePreviewUrl(prev, 320, 62) ?? prev;
-      }
+      const candidate = normalizeAssetUrl(sl.thumb_url ?? sl.photo_url ?? sl.imageUrl ?? sl.url ?? sl.src ?? null);
+      if (candidate) return candidate;
       if (sl.photo_id && Number(sl.photo_id) > 0) {
-        const fileUrl = buildApiUrl(`/fotowe/file.php?id=${encodeURIComponent(String(sl.photo_id))}`);
-        return buildFotowePreviewUrl(fileUrl, 320, 62) ?? fileUrl;
+        return buildApiUrl(`/fotowe/file.php?id=${encodeURIComponent(String(sl.photo_id))}`);
       }
     }
   }
@@ -859,20 +792,9 @@ function normalizeProjectSummary(
         ? raw.n
         : Number(raw?.artboard_count ?? raw?.pages_count ?? 1) || 1,
     photos: finalPhotos,
-    thumbnail_url: (() => {
-      const rawThumb = normalizeAssetUrl(
-        raw?.preview_url ?? raw?.thumbnail_url ?? raw?.thumbnail ?? raw?.thumbnail_data ?? null
-      );
-      if (!rawThumb) return null;
-      return buildFotowePreviewUrl(rawThumb, 320, 62) ?? rawThumb;
-    })(),
-    preview_url: (() => {
-      const rawPrev = normalizeAssetUrl(
-        raw?.preview_url ?? raw?.thumbnail_url ?? raw?.thumbnail ?? fallbackPreviewUrl ?? null
-      );
-      if (!rawPrev) return fallbackPreviewUrl;
-      return buildFotowePreviewUrl(rawPrev, 320, 62) ?? rawPrev;
-    })(),
+    thumbnail_url: normalizeAssetUrl(
+      raw?.thumbnail_url ?? raw?.thumbnail ?? raw?.thumbnail_data ?? raw?.preview_url ?? null
+    ),
     fallback_preview_url: fallbackPreviewUrl,
     artboards: normalizedArtboards,
     visibility: resolveVisibility(raw, envelope),
@@ -1089,7 +1011,6 @@ export const fotoweApi = {
     const identityQuery = `email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
     const { json } = await fetchJsonWithFallback(
       [
-        `${FOTOWE_API_BASE}/project_list_light.php?${identityQuery}`,
         `${FOTOWE_API_BASE}/read.php?${identityQuery}`,
         `${FOTOWE_API_BASE}/projects/read.php?${identityQuery}`,
       ],
@@ -1681,55 +1602,8 @@ export const fotoweApi = {
   },
 };
 
-// Bounded LRU in-memory Blob caches to prevent memory bloat on multi-hundred-photo projects
-class BoundedBlobCache {
-  private readonly map = new Map<string, Blob>();
-  private totalBytes = 0;
-
-  constructor(private readonly maxEntries: number, private readonly maxBytes: number) {}
-
-  get(key: string): Blob | undefined {
-    const val = this.map.get(key);
-    if (!val) return undefined;
-    // Refresh LRU order
-    this.map.delete(key);
-    this.map.set(key, val);
-    return val;
-  }
-
-  set(key: string, blob: Blob): void {
-    if (!key || !blob || blob.size <= 0) return;
-    if (blob.size > this.maxBytes * 0.5) return;
-
-    const existing = this.map.get(key);
-    if (existing) {
-      this.totalBytes -= existing.size;
-      this.map.delete(key);
-    }
-
-    while (
-      this.map.size >= this.maxEntries ||
-      (this.map.size > 0 && this.totalBytes + blob.size > this.maxBytes)
-    ) {
-      const oldestKey = this.map.keys().next().value;
-      if (!oldestKey) break;
-      const oldestBlob = this.map.get(oldestKey);
-      if (oldestBlob) this.totalBytes -= oldestBlob.size;
-      this.map.delete(oldestKey);
-    }
-
-    this.map.set(key, blob);
-    this.totalBytes += blob.size;
-  }
-
-  clear(): void {
-    this.map.clear();
-    this.totalBytes = 0;
-  }
-}
-
-const previewBlobCache = new BoundedBlobCache(100, 12 * 1024 * 1024); // Maks 100 preview (~12 MB)
-const fullResBlobCache = new BoundedBlobCache(20, 36 * 1024 * 1024); // Maks 20 full-res aktif (~36 MB)
+// Shared in-memory Blob cache so duplicated/reopened photos are loaded once cleanly
+const remoteBlobCache = new Map<string, Blob>();
 
 export async function fetchPhotoBlobCorsSafe(urls: {
   corsUrl?: string | null;
@@ -1737,25 +1611,20 @@ export async function fetchPhotoBlobCorsSafe(urls: {
   photoId?: number | null;
 }): Promise<Blob | null> {
   const candidates: string[] = [];
-  const pushOrig = (raw?: string | null) => {
-    const orig = unwrapFotoweOriginalUrl(raw);
-    if (orig && !candidates.includes(orig)) {
-      candidates.push(orig);
-    }
-  };
-
-  pushOrig(urls.corsUrl);
+  if (urls.corsUrl) candidates.push(urls.corsUrl);
   if (urls.photoId) {
     const proxyUrl = buildApiUrl(`/fotowe/file.php?id=${encodeURIComponent(String(urls.photoId))}`);
     if (!candidates.includes(proxyUrl)) candidates.push(proxyUrl);
   }
-  pushOrig(urls.photoUrl);
+  if (urls.photoUrl && !candidates.includes(urls.photoUrl)) {
+    candidates.push(urls.photoUrl);
+  }
 
   const token = getActiveToken();
   const userEmail = getCurrentFotoweUser().email;
 
   for (const url of candidates) {
-    const cached = fullResBlobCache.get(url);
+    const cached = remoteBlobCache.get(url);
     if (cached) return cached;
 
     try {
@@ -1772,9 +1641,8 @@ export async function fetchPhotoBlobCorsSafe(urls: {
       if (res.ok) {
         const blob = await res.blob();
         if (blob && blob.size > 0) {
-          fullResBlobCache.set(url, blob);
-          const origPhotoUrl = unwrapFotoweOriginalUrl(urls.photoUrl);
-          if (origPhotoUrl) fullResBlobCache.set(origPhotoUrl, blob);
+          remoteBlobCache.set(url, blob);
+          if (urls.photoUrl) remoteBlobCache.set(urls.photoUrl, blob);
           return blob;
         }
       }
@@ -1786,141 +1654,9 @@ export async function fetchPhotoBlobCorsSafe(urls: {
   return null;
 }
 
-export async function fetchPhotoPreviewBlobCorsSafe(urls: {
-  previewUrl?: string | null;
-  corsUrl?: string | null;
-  photoUrl?: string | null;
-  photoId?: number | null;
-  width?: number;
-  quality?: number;
-}): Promise<Blob | null> {
-  const width = urls.width ?? 320;
-  const quality = urls.quality ?? 62;
-  const candidates: string[] = [];
-
-  const pushPreview = (raw?: string | null) => {
-    const p = buildFotowePreviewUrl(raw, width, quality);
-    if (p && !candidates.includes(p)) candidates.push(p);
-  };
-
-  pushPreview(urls.previewUrl);
-  pushPreview(urls.corsUrl);
-  pushPreview(urls.photoUrl);
-  if (urls.photoId) {
-    const fileUrl = buildApiUrl(`/fotowe/file.php?id=${encodeURIComponent(String(urls.photoId))}`);
-    pushPreview(fileUrl);
-  }
-
-  const token = getActiveToken();
-  const userEmail = getCurrentFotoweUser().email;
-
-  for (const url of candidates) {
-    const cached = previewBlobCache.get(url);
-    if (cached) return cached;
-
-    try {
-      const isApiProxy = url.includes('/api/fotowe/');
-      const reqHeaders: Record<string, string> = {};
-      if (isApiProxy && token) reqHeaders.Authorization = `Bearer ${token}`;
-      if (isApiProxy && userEmail) reqHeaders['X-Admin-Email'] = userEmail;
-      const res = await fetch(url, {
-        method: 'GET',
-        mode: 'cors',
-        cache: 'default',
-        headers: Object.keys(reqHeaders).length > 0 ? reqHeaders : undefined,
-      });
-      if (res.ok) {
-        const blob = await res.blob();
-        if (blob && blob.size > 0) {
-          previewBlobCache.set(url, blob);
-          return blob;
-        }
-      }
-    } catch {
-      // Try next preview candidate
-    }
-  }
-
-  return null;
-}
-
 export function rememberPhotoBlob(url: string | null | undefined, blob: Blob) {
-  if (!url || !blob || blob.size <= 0) return;
-  if (isFotowePreviewCacheUrl(url)) {
-    previewBlobCache.set(url, blob);
-  } else {
-    fullResBlobCache.set(url, blob);
-  }
-}
-
-export function clearFotoweBlobCaches(opts?: { fullResOnly?: boolean }) {
-  fullResBlobCache.clear();
-  if (!opts?.fullResOnly) {
-    previewBlobCache.clear();
-  }
-}
-
-export async function pruneFotoweLocalCaches(): Promise<void> {
-  pruneStorageCache(20, 150000);
-
-  // Hapus entry localStorage FOTOWE lama yang berisi base64 besar berulang
-  try {
-    for (let i = localStorage.length - 1; i >= 0; i--) {
-      const k = localStorage.key(i);
-      if (!k) continue;
-      if (k.startsWith('fotowe_') && k !== 'fotowe_last_project_') {
-        const v = localStorage.getItem(k) || '';
-        if (v.length > 150000 || v.includes('data:image/')) {
-          localStorage.removeItem(k);
-        }
-      }
-    }
-  } catch {
-    // ignore storage access errors
-  }
-
-  // Bersihkan database IndexedDB cache lama yang kosong atau melebihi batas retensi
-  if (typeof indexedDB !== 'undefined' && typeof indexedDB.databases === 'function') {
-    try {
-      const dbs = await indexedDB.databases();
-      for (const dbInfo of dbs) {
-        const dbName = dbInfo?.name || '';
-        if (!dbName.startsWith('fotowe')) continue;
-        const db = await openDbIfExists(dbName);
-        if (!db) continue;
-        try {
-          const entries = await readAllEntriesFromStore(db);
-          if (entries.length === 0) {
-            db.close();
-            indexedDB.deleteDatabase(dbName);
-            continue;
-          }
-          // Batasi entri cache lokal lama maks 10 item terbaru; hapus yang kadaluwarsa (> 14 hari)
-          const now = Date.now();
-          const maxAgeMs = 14 * 24 * 60 * 60 * 1000;
-          const sorted = entries
-            .map((entry) => ({
-              entry,
-              ts: Number(entry.value?.saved ?? entry.value?.updated_at ?? 0) || 0,
-            }))
-            .sort((a, b) => b.ts - a.ts);
-
-          for (let idx = 0; idx < sorted.length; idx++) {
-            const { entry, ts } = sorted[idx];
-            const isExpired = ts > 0 && now - ts > maxAgeMs;
-            if (idx >= 10 || isExpired) {
-              await deleteEntryFromStore(db, entry.key);
-            }
-          }
-        } finally {
-          try {
-            db.close();
-          } catch {}
-        }
-      }
-    } catch {
-      // ignore IndexedDB inspection errors
-    }
+  if (url && blob) {
+    remoteBlobCache.set(url, blob);
   }
 }
 
