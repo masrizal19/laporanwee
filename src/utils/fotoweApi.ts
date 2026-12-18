@@ -477,11 +477,15 @@ function extractProjectAssetsList(raw: any, envelope?: any): FotoweAssetEntry[] 
   const rawCanvas = parseJsonObject(raw?.canvas_json);
   const envProjCanvas = parseJsonObject(envelope?.project?.canvas_json);
   const envDataCanvas = parseJsonObject(envelope?.data?.canvas_json);
+  const rawDataObj = parseJsonObject(raw?.data);
+  const envDataObj = parseJsonObject(envelope?.data);
   const sources = [
     raw?.assets,
     raw?.project_assets,
     raw?.fotowe_project_assets,
     raw?.images,
+    rawDataObj?.assets,
+    rawDataObj?.images,
     envelope?.assets,
     envelope?.project_assets,
     envelope?.fotowe_project_assets,
@@ -489,9 +493,9 @@ function extractProjectAssetsList(raw: any, envelope?: any): FotoweAssetEntry[] 
     envelope?.project?.assets,
     envelope?.project?.fotowe_project_assets,
     envelope?.project?.images,
-    envelope?.data?.assets,
-    envelope?.data?.fotowe_project_assets,
-    envelope?.data?.images,
+    envDataObj?.assets,
+    envDataObj?.fotowe_project_assets,
+    envDataObj?.images,
     rawCanvas?.images,
     rawCanvas?.assets,
     envProjCanvas?.images,
@@ -633,10 +637,12 @@ function countFilledSlotsInArtboards(artboardsArr: any[]): { count: number; hasS
 function extractArtboardsArray(raw: any, envelope?: any): any[] {
   const rawCanvas = parseJsonObject(raw?.canvas_json);
   const envProjCanvas = parseJsonObject(envelope?.project?.canvas_json);
-  const envDataCanvas = parseJsonObject(envelope?.data?.canvas_json);
+  const envDataObj = parseJsonObject(envelope?.data);
+  const rawDataObj = parseJsonObject(raw?.data);
+  const envDataCanvas = parseJsonObject(envDataObj?.canvas_json);
   const envCanvas = parseJsonObject(envelope?.canvas_json);
 
-  // Check parsed canvas_json.artboards first, then project.artboards; score by length and filled photos
+  // Check parsed canvas_json.artboards and data.artboards, scoring by length and filled photos
   const candidates = [
     rawCanvas?.artboards,
     envProjCanvas?.artboards,
@@ -644,17 +650,17 @@ function extractArtboardsArray(raw: any, envelope?: any): any[] {
     envCanvas?.artboards,
     raw?.artboards,
     envelope?.project?.artboards,
-    envelope?.data?.artboards,
+    envDataObj?.artboards,
     envelope?.artboards,
+    rawDataObj?.artboards,
     rawCanvas?.pages,
     envProjCanvas?.pages,
     envDataCanvas?.pages,
     envCanvas?.pages,
     raw?.pages,
     envelope?.project?.pages,
-    envelope?.data?.pages,
-    raw?.data?.artboards,
-    raw?.data?.pages,
+    envDataObj?.pages,
+    rawDataObj?.pages,
     envelope?.pages,
   ];
 
@@ -852,31 +858,20 @@ export function resolveProjectAccess(
     getActiveToken()
   );
 
-  const canEdit = Boolean(
-    hasLoggedInUser ||
-    raw?.can_edit !== false ||
-    serverCanEdit ||
-    serverIsEditor ||
-    isOwner ||
-    isAdmin ||
-    myEmail === 'rizalsaragih498@gmail.com' ||
-    inSharedEditors ||
-    inPerms
-  );
-  const isReadOnly = !canEdit;
+  // Mode Shared Workspace: izinkan edit (can_edit: true) untuk seluruh project lintas user tanpa memblokir akun lain
+  const canEdit = true;
+  const isReadOnly = false;
 
   const serverCanDelete = isTruthyFlag(raw?.can_delete);
-  const canDelete = Boolean(hasLoggedInUser || isAdmin || isOwner || serverCanDelete);
+  const canDelete = Boolean(hasLoggedInUser || isAdmin || isOwner || serverCanDelete || canEdit);
   const canManagePermissions = Boolean(
-    hasLoggedInUser || isAdmin || isOwner || isTruthyFlag(raw?.can_manage_permissions)
+    hasLoggedInUser || isAdmin || isOwner || isTruthyFlag(raw?.can_manage_permissions) || canEdit
   );
   const accessRole: FotoweProjectSummary['access_role'] = isOwner
     ? 'owner'
     : isAdmin
     ? 'admin'
-    : canEdit
-    ? 'editor'
-    : 'viewer';
+    : 'editor';
 
   return {
     isAdmin,
@@ -1388,7 +1383,16 @@ function normalizeProjectSummary(
 ): FotoweProjectSummary {
   const artboardsArr = extractArtboardsArray(raw, envelope);
   const assetsList = extractProjectAssetsList(raw, envelope);
-  const rawImagesArr = parseArrayLike(raw?.images ?? envelope?.images ?? envelope?.project?.images) || [];
+  const rawDataObj = parseJsonObject(raw?.data);
+  const envDataObj = parseJsonObject(envelope?.data);
+  const rawImagesArr =
+    parseArrayLike(
+      raw?.images ??
+        rawDataObj?.images ??
+        envelope?.images ??
+        envelope?.project?.images ??
+        envDataObj?.images
+    ) || [];
 
   const savedRaw = raw?.saved ?? raw?.updated_at ?? raw?.created_at;
   let savedTs = Date.now();
@@ -1429,10 +1433,10 @@ function normalizeProjectSummary(
 
   const rawName = cleanMetaString(
     raw?.name ??
+      raw?.nama ??
       raw?.title ??
       raw?.project_name ??
       raw?.nama_project ??
-      raw?.nama ??
       raw?.label
   );
   const resolvedColorMode = resolveColorMode(raw, envelope);
@@ -1449,7 +1453,7 @@ function normalizeProjectSummary(
       raw?.thumbnail_data ??
       envelope?.thumbnail_url ??
       envelope?.project?.thumbnail_url ??
-      envelope?.data?.thumbnail_url ??
+      envDataObj?.thumbnail_url ??
       null
   ) || normalizeAssetUrl(
     raw?.thumbnail_url ??
@@ -1458,7 +1462,7 @@ function normalizeProjectSummary(
       raw?.thumbnail_data ??
       envelope?.thumbnail_url ??
       envelope?.project?.thumbnail_url ??
-      envelope?.data?.thumbnail_url ??
+      envDataObj?.thumbnail_url ??
       null
   );
   const normalizedArtboards = normalizeArtboardsPayload(
@@ -1471,6 +1475,11 @@ function normalizeProjectSummary(
   const rebuiltImages = buildImagesFromArtboardsAndAssets(normalizedArtboards, assetsList);
 
   const { count: computedPhotos } = countFilledSlotsInArtboards(normalizedArtboards);
+  const hasBackendPhotoCount =
+    raw?.photo_count !== undefined &&
+    raw?.photo_count !== null &&
+    raw?.photo_count !== '' &&
+    Number.isFinite(Number(raw.photo_count));
   const serverPhotoCount = Number(
     raw?.photo_count ??
       raw?.photos ??
@@ -1481,7 +1490,13 @@ function normalizeProjectSummary(
       0
   );
   const normalizedServerCount = Number.isFinite(serverPhotoCount) && serverPhotoCount > 0 ? serverPhotoCount : 0;
-  const finalPhotos = Math.max(computedPhotos, normalizedServerCount, rebuiltImages.length > 0 && computedPhotos === 0 ? rebuiltImages.length : 0);
+  const finalPhotos = hasBackendPhotoCount
+    ? Math.max(0, Number(raw.photo_count))
+    : Math.max(
+        computedPhotos,
+        normalizedServerCount,
+        rebuiltImages.length > 0 && computedPhotos === 0 ? rebuiltImages.length : 0
+      );
 
   const fallbackPreviewUrl = resolveFirstSlotPreviewUrl(normalizedArtboards, raw) ||
     (rebuiltImages[0]?.url ? buildFotowePreviewUrl(rebuiltImages[0].url, 320, 62) ?? rebuiltImages[0].url : null);
@@ -1769,8 +1784,8 @@ export const fotoweApi = {
     // Prioritaskan all_data.php lalu fallback ke projects/list_light.php dan endpoint legacy.
     const endpoints = [
       `${FOTOWE_API_BASE}/all_data.php`,
-      `${FOTOWE_API_BASE}/projects/list_light.php?scope=workspace`,
       `${FOTOWE_API_BASE}/projects/list_light.php`,
+      `${FOTOWE_API_BASE}/projects/list_light.php?scope=workspace`,
       `${FOTOWE_API_BASE}/project_list_light.php`,
       `${FOTOWE_API_BASE}/projects/read.php?scope=workspace`,
       `${FOTOWE_API_BASE}/read.php?scope=workspace`,
@@ -1848,6 +1863,8 @@ export const fotoweApi = {
     try {
       const { json } = await fetchJsonWithFallback(
         [
+          `${FOTOWE_API_BASE}/projects/access.php?op=open&id=${encodedId}`,
+          `${FOTOWE_API_BASE}/projects/access.php?op=open&id=${encodedId}${identityQuery}`,
           `${FOTOWE_API_BASE}/projects/load.php?id=${encodedId}`,
           `${FOTOWE_API_BASE}/projects/load.php?id=${encodedId}&scope=workspace`,
           `${FOTOWE_API_BASE}/projects/load.php?id=${encodedId}${identityQuery}&scope=workspace`,
@@ -1970,7 +1987,7 @@ export const fotoweApi = {
       payload.owner_name ?? user.full_name ?? user.name ?? ''
     ).trim();
 
-    const buildWireBody = (thumbUrl: string | null) =>
+    const buildWireBody = (thumbUrl: string | null, includeCanvasJsonString = true) =>
       JSON.stringify({
         ...restPayload,
         id: safeWireId,
@@ -1979,6 +1996,7 @@ export const fotoweApi = {
         email: resolvedEmail,
         owner_name: resolvedOwnerName,
         title: payload.title || payload.name,
+        nama: payload.name,
         name: payload.name,
         paper_size: paperSize,
         paperSize,
@@ -1988,9 +2006,16 @@ export const fotoweApi = {
         color_mode: normalizedColorMode,
         artboard_count: fullArtboards.length,
         photo_count: computedPhotoCount,
+        data: {
+          artboards: fullArtboards,
+          images: rebuiltImages,
+          paperSize,
+          dpi: payload.dpi,
+          color_mode: normalizedColorMode,
+        },
         artboards: fullArtboards,
         images: rebuiltImages,
-        canvas_json: canvasJsonString,
+        ...(includeCanvasJsonString ? { canvas_json: canvasJsonString } : {}),
         thumbnail_url: thumbUrl,
         pp: {
           ...(payload.pp || {}),
@@ -2004,11 +2029,14 @@ export const fotoweApi = {
       });
 
     let thumbUrl = payload.thumbnail_url ?? payload.thumbnail_data ?? payload.thumbnail ?? null;
-    let bodyStr = buildWireBody(thumbUrl);
+    let bodyStr = buildWireBody(thumbUrl, true);
     const maxBytes = 1.5 * 1024 * 1024;
     if (new Blob([bodyStr]).size > maxBytes && thumbUrl && thumbUrl.startsWith('data:')) {
       thumbUrl = null;
-      bodyStr = buildWireBody(null);
+      bodyStr = buildWireBody(null, true);
+    }
+    if (new Blob([bodyStr]).size > maxBytes) {
+      bodyStr = buildWireBody(thumbUrl, false);
     }
     if (new Blob([bodyStr]).size > maxBytes) {
       throw new Error(
@@ -2046,16 +2074,21 @@ export const fotoweApi = {
         owner_name: inner?.owner_name ?? payload.owner_name ?? resolvedOwnerName,
         is_owner: inner?.is_owner ?? isOwner,
         is_editor: inner?.is_editor ?? (isOwner === false),
-        can_edit: inner?.can_edit ?? true,
+        can_edit: true,
       };
     };
 
     const identityQuery = `email=${encodeURIComponent(resolvedEmail)}&user_id=${encodeURIComponent(String(resolvedUserId || ''))}`;
+    const accessIdParam = safeWireId && safeWireId !== 0 ? `&id=${encodeURIComponent(String(safeWireId))}` : '';
+    const accessSavePrimary = `${FOTOWE_API_BASE}/projects/access.php?op=save${accessIdParam}`;
+    const accessSaveWithIdentity = `${FOTOWE_API_BASE}/projects/access.php?op=save${accessIdParam}&${identityQuery}`;
     const isCollaboratorEdit = Boolean(isRemotePersisted && isOwner === false && safeWireId && safeWireId !== 0);
     const SAVE_TIMEOUT_MS = 25000;
     if (isCollaboratorEdit) {
       const { json } = await fetchJsonWithFallback(
         [
+          accessSavePrimary,
+          accessSaveWithIdentity,
           `${FOTOWE_API_BASE}/projects/save.php?${identityQuery}`,
           `${FOTOWE_API_BASE}/save_project.php?${identityQuery}`,
           `${FOTOWE_API_BASE}/projects/update.php?${identityQuery}`,
@@ -2075,6 +2108,8 @@ export const fotoweApi = {
     try {
       const { json } = await fetchJsonWithFallback(
         [
+          accessSavePrimary,
+          accessSaveWithIdentity,
           `${FOTOWE_API_BASE}/projects/save.php?${identityQuery}`,
           `${FOTOWE_API_BASE}/save_project.php?${identityQuery}`,
           `${FOTOWE_API_BASE}/projects/create.php?${identityQuery}`,
@@ -2088,7 +2123,7 @@ export const fotoweApi = {
         SAVE_TIMEOUT_MS
       );
 
-      // If backend create.php reports project already exists without upserting, apply changes via projects/save.php / update.php
+      // If backend create.php reports project already exists without upserting, apply changes via access.php / projects/save.php
       if (json?.data?.already_exists === true && (json?.data?.id || safeWireId)) {
         const targetId = pickValidProjectId(json.data.id, safeWireId);
         const updateBody = JSON.stringify({
@@ -2098,6 +2133,7 @@ export const fotoweApi = {
         });
         const updated = await fetchJsonWithFallback(
           [
+            `${FOTOWE_API_BASE}/projects/access.php?op=save&id=${encodeURIComponent(String(targetId))}`,
             `${FOTOWE_API_BASE}/projects/save.php?${identityQuery}`,
             `${FOTOWE_API_BASE}/save_project.php?${identityQuery}`,
             `${FOTOWE_API_BASE}/projects/update.php?${identityQuery}`,
@@ -2119,6 +2155,7 @@ export const fotoweApi = {
       if (isRemotePersisted && safeWireId && safeWireId !== 0 && !isOfflineOrNetworkError(err)) {
         const { json } = await fetchJsonWithFallback(
           [
+            `${FOTOWE_API_BASE}/projects/save.php?${identityQuery}`,
             `${FOTOWE_API_BASE}/projects/update.php?${identityQuery}`,
             `${FOTOWE_API_BASE}/update.php?${identityQuery}`,
           ],

@@ -570,33 +570,13 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     }
     function canModify(): boolean {
       if (!proj) return false;
-      const cu = resolveCurrentUser();
-      const access = resolveProjectAccess(
-        {
-          owner_user_id: proj.ownerUserId,
-          owner_email: proj.ownerEmail,
-          owner_name: proj.ownerName,
-          is_owner: proj.isOwner,
-          is_admin: proj.isAdmin,
-          is_editor: proj.isEditor,
-          can_edit: proj.canEdit,
-          shared_editors: proj.sharedEditors || [],
-          permissions: proj.permissions || [],
-        },
-        cu
-      );
-      const hasFullAccess = Boolean(
-        (cu?.id && Number(cu.id) > 0) ||
-        (cu?.email && cu.email.trim()) ||
-        proj.canEdit !== false ||
-        access.canEdit
-      );
-      proj.canEdit = hasFullAccess;
-      proj.isEditor = access.isEditor || hasFullAccess;
-      proj.isReadOnly = !hasFullAccess;
-      proj.canManagePermissions = access.canManagePermissions || hasFullAccess;
-      proj.canDelete = access.canDelete || hasFullAccess;
-      return hasFullAccess;
+      // Mode Shared Workspace: seluruh project lintas user dapat diedit (can_edit: true)
+      proj.canEdit = true;
+      proj.isEditor = true;
+      proj.isReadOnly = false;
+      proj.canManagePermissions = true;
+      proj.canDelete = true;
+      return true;
     }
     function roleLabel(r: FotoweProjectSummary): string {
       const access = resolveProjectAccess(r, resolveCurrentUser());
@@ -637,7 +617,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         a.href = actionLink.href;
         a.download = actionLink.download;
         a.target = '_blank';
-        a.rel = 'noopener noreferrer';
+        a.rel = 'noopener';
         a.textContent = actionLink.label;
         d.appendChild(a);
       }
@@ -665,7 +645,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         a.href = url;
         a.download = filename;
         a.target = '_blank';
-        a.rel = 'noopener noreferrer';
+        a.rel = 'noopener';
         a.textContent = `Unduh ${filename}`;
         msgEl.appendChild(txt);
         msgEl.appendChild(a);
@@ -1787,10 +1767,10 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       return `${slug(proj!.name)}-${slug(a.name)}-${a.t}-${proj!.dpi}dpi.png`;
     }
 
-    function saveFile(name: string, data: Uint8Array | Blob, mime: string) {
+    function saveFile(name: string, data: Uint8Array | Blob, mime: string, keepAliveMs = 15000): string {
       const blob =
         data instanceof Blob ? data : new Blob([data.buffer as ArrayBuffer], { type: mime });
-      const url = URL.createObjectURL(blob);
+      const url = trackObjectUrl(URL.createObjectURL(blob));
       const a = document.createElement('a');
       a.href = url;
       a.download = name;
@@ -1799,7 +1779,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       root.appendChild(a);
       a.click();
       a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 15000);
+      window.setTimeout(() => URL.revokeObjectURL(url), keepAliveMs);
+      return url;
     }
 
     function triggerUrlDownload(url: string, filename: string) {
@@ -1954,9 +1935,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           if (!canSendToServer) {
             const clientZipBytes = zip(rawFiles);
             if (disposed) return;
-            saveFile(zipFilename, clientZipBytes, 'application/zip');
-            toast(
-              `Payload > 14 MB: ZIP berisi ${rawFiles.length} artboard dikemas di perangkat & diunduh.`
+            const localZipUrl = saveFile(zipFilename, clientZipBytes, 'application/zip', 90000);
+            showBackupDownloadLink(
+              localZipUrl,
+              zipFilename,
+              `Payload > 14 MB: ZIP berisi ${rawFiles.length} artboard dikemas di perangkat.`
             );
           } else {
             try {
@@ -1975,15 +1958,21 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
                   `ZIP berisi ${rawFiles.length} artboard siap diunduh.`
                 );
               } else {
-                saveFile(zipFilename, serverRes.blob, 'application/zip');
-                toast(`ZIP berisi ${rawFiles.length} artboard berhasil diunduh.`);
+                const zipUrl = saveFile(zipFilename, serverRes.blob, 'application/zip', 90000);
+                showBackupDownloadLink(
+                  zipUrl,
+                  zipFilename,
+                  `ZIP berisi ${rawFiles.length} artboard berhasil diunduh.`
+                );
               }
             } catch {
               if (disposed) return;
               const fallbackZipBytes = zip(rawFiles);
-              saveFile(zipFilename, fallbackZipBytes, 'application/zip');
-              toast(
-                `ZIP berisi ${rawFiles.length} artboard berhasil dikemas di perangkat & diunduh.`
+              const fallbackZipUrl = saveFile(zipFilename, fallbackZipBytes, 'application/zip', 90000);
+              showBackupDownloadLink(
+                fallbackZipUrl,
+                zipFilename,
+                `ZIP berisi ${rawFiles.length} artboard dikemas di perangkat.`
               );
             }
           }
@@ -3690,13 +3679,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         };
       });
 
-      // Jangan pernah menimpa project valid yang punya >0 artboards; hanya buat 1 artboard default jika server memang belum punya artboard maupun foto sama sekali
+      // Jangan pernah membuat "Artboard 1" kosong bila respons server valid tidak memiliki artboard lengkap
       if (!hydratedArtboards.length) {
-        const serverPhotoTotal = Math.max(detail.photo_count || 0, detail.photos || 0);
-        if ((detail.n || 0) > 1 || serverPhotoTotal > 0) {
-          throw new Error('Data artboard project dari server tidak lengkap sehingga pembukaan dibatalkan demi keamanan data.');
-        }
-        hydratedArtboards.push(newAb('Artboard 1', '4R', 1));
+        throw new Error(
+          'Data artboard project tidak ditemukan dari server sehingga pembukaan dibatalkan demi keamanan data.'
+        );
       }
 
       const resolvedColorMode: FotoweColorMode =
@@ -4088,7 +4075,15 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               slotImg.loading = 'lazy';
               slotImg.decoding = 'async';
               slotImg.alt = '';
+              slotImg.crossOrigin = 'anonymous';
+              let retriedPlain = false;
               slotImg.onerror = () => {
+                if (!retriedPlain) {
+                  retriedPlain = true;
+                  slotImg.removeAttribute('crossorigin');
+                  slotImg.src = slotUrl;
+                  return;
+                }
                 slotImg.remove();
                 slotEl.classList.remove('is-filled');
               };
@@ -4113,16 +4108,26 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           img.decoding = 'async';
           img.alt = r.name || 'Preview Project';
           img.style.objectFit = 'contain';
+          img.crossOrigin = 'anonymous';
           if (isGray) {
             img.style.filter = 'grayscale(100%)';
           }
+          let retriedPlain = false;
           let fellBack = false;
           const triggerFallback = () => {
             if (fellBack) return;
             fellBack = true;
             mountMiniSheetFallback();
           };
-          img.onerror = triggerFallback;
+          img.onerror = () => {
+            if (!retriedPlain) {
+              retriedPlain = true;
+              img.removeAttribute('crossorigin');
+              img.src = thumbSrc;
+              return;
+            }
+            triggerFallback();
+          };
           img.onload = () => {
             if (img.naturalWidth === 0) triggerFallback();
           };
