@@ -1,0 +1,2769 @@
+/* ============================================================================
+   WeDesain (WEBERITA Editor) — Scoped Fullscreen Stylesheet
+   Strictly scoped under .wedesain-shell so LaporanWee global styles remain untouched
+   ============================================================================ */
+
+.wedesain-shell {
+  color-scheme: light;
+  --sb: #d6d1ce;
+  --page: #f3eeea;
+  --panel: #ffffff;
+  --bg: #f6f5f3;
+  --ink: #16162b;
+  --mut: #8b8d98;
+  --line: #ebeaea;
+  --or: #d9552f;
+  --orl: #fbebe6;
+  --tab: #ecebea;
+  --dot: #dcd9d6;
+  --hd: "Montserrat", "Segoe UI", sans-serif;
+  --bd: "Poppins", "Segoe UI", sans-serif;
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  font: 14px/1.5 var(--bd);
+  color: var(--ink);
+  background: radial-gradient(520px 320px at 0 100%, #f0dcd2 0, transparent 70%), var(--page);
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.wedesain-shell[data-wb-theme="dark"] {
+  color-scheme: dark;
+  --sb: #4a4340;
+  --page: #14110f;
+  --panel: #1d1a19;
+  --bg: #252120;
+  --ink: #f3f1f0;
+  --mut: #a09a97;
+  --line: #332e2c;
+  --orl: #3a2019;
+  --tab: #2b2726;
+  --dot: #38322f;
+  background: radial-gradient(520px 320px at 0 100%, #3a2019 0, transparent 70%), var(--page);
+}
+
+.wedesain-shell *,
+.wedesain-shell *::before,
+.wedesain-shell *::after {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--sb) transparent;
+}
+
+.wedesain-shell *::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.wedesain-shell *::-webkit-scrollbar-track,
+.wedesain-shell *::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.wedesain-shell *::-webkit-scrollbar-thumb {
+  background: var(--sb);
+  border-radius: 10px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+.wedesain-shell *::-webkit-scrollbar-thumb:hover {
+  background: var(--or);
+  background-clip: content-box;
+}
+
+.wedesain-shell *::-webkit-scrollbar-button {
+  display: none;
+}
+
+.wedesain-shell,
+.wedesain-shell .win,
+.wedesain-shell .rail,
+.wedesain-shell .top,
+.wedesain-shell .side,
+.wedesain-shell .cv,
+.wedesain-shell .pgt,
+.wedesain-shell .md,
+.wedesain-shell .cir,
+.wedesain-shell .blk,
+.wedesain-shell .bd {
+  transition: background-color 0.25s, color 0.25s, border-color 0.25s;
+}
+
+.wedesain-shell button,
+.wedesain-shell input,
+.wedesain-shell textarea,
+.wedesain-shell select {
+  font: inherit;
+  color: inherit;
+}
+
+.wedesain-shell :focus-visible {
+  outline: 2px solid var(--or);
+  outline-offset: 2px;
+}
+
+.wedesain-shell svg.i {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+
+.wedesain-shell .win {
+  display: grid;
+  grid-template-columns: 68px 1fr;
+  height: 100%;
+  min-height: 560px;
+  background: var(--panel);
+  border-radius: 0;
+  overflow: hidden;
+}
+
+/* rail */
+.wedesain-shell .rail {
+  position: static;
+  width: auto;
+  height: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 0;
+  border-right: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: none;
+  border-radius: 0;
+}
+
+.wedesain-shell .lg {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--ink);
+  color: var(--panel);
+  display: grid;
+  place-items: center;
+  margin-bottom: 12px;
+}
+
+.wedesain-shell .rb {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  border: 0;
+  background: none;
+  color: var(--mut);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: transform 0.25s cubic-bezier(0.3, 1.6, 0.5, 1), background 0.2s, color 0.2s;
+}
+
+.wedesain-shell .rb:hover {
+  transform: scale(1.12);
+  color: var(--ink);
+}
+
+.wedesain-shell .rb.on {
+  background: var(--or);
+  color: #fff;
+  box-shadow: 0 8px 16px -6px var(--or);
+}
+
+.wedesain-shell .rb.out {
+  margin-top: auto;
+}
+
+/* main */
+.wedesain-shell .mn {
+  display: grid;
+  grid-template-rows: 74px 1fr;
+  min-width: 0;
+  min-height: 0;
+}
+
+.wedesain-shell .top {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  padding-right: 18px;
+  background: var(--panel);
+}
+
+.wedesain-shell .tl {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 300px;
+  padding: 0 16px;
+  border-right: 1px solid var(--line);
+  height: 100%;
+  flex-shrink: 0;
+}
+
+.wedesain-shell .tl b {
+  display: block;
+  font: 600 14px var(--hd);
+}
+
+.wedesain-shell .tl small {
+  color: var(--mut);
+  font-size: 11px;
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 175px;
+}
+
+.wedesain-shell .tl input {
+  border: 0;
+  background: none;
+  font: 600 14px var(--hd);
+  width: 165px;
+  padding: 0;
+  color: var(--ink);
+}
+
+.wedesain-shell .tl .ic {
+  margin-left: auto;
+  color: var(--mut);
+  cursor: pointer;
+  border: 0;
+  background: none;
+  padding: 4px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+}
+
+.wedesain-shell .tl .ic:hover {
+  color: var(--ink);
+  background: var(--bg);
+}
+
+.wedesain-shell .mid {
+  flex: 1;
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+}
+
+.wedesain-shell .tb {
+  position: relative;
+  width: 42px;
+  height: 74px;
+  border: 0;
+  background: none;
+  color: var(--mut);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: color 0.2s;
+}
+
+.wedesain-shell .tb:hover,
+.wedesain-shell .tb.on {
+  color: var(--ink);
+}
+
+.wedesain-shell .tb.on::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 3px;
+  background: var(--or);
+  border-radius: 3px 3px 0 0;
+  animation: wbGrow 0.3s;
+}
+
+@keyframes wbGrow {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+.wedesain-shell [data-tip]:hover::before {
+  content: attr(data-tip);
+  position: absolute;
+  top: calc(100% - 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: #16162b;
+  color: #fff;
+  font: 500 11px var(--bd);
+  padding: 5px 10px;
+  border-radius: 6px;
+  white-space: nowrap;
+  z-index: 9;
+  pointer-events: none;
+  animation: wbTip 0.2s;
+}
+
+@keyframes wbTip {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -4px);
+  }
+}
+
+.wedesain-shell .ric {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.wedesain-shell .cir {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  color: var(--ink);
+  transition: all 0.2s;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.wedesain-shell .cir:hover {
+  transform: scale(1.08);
+  border-color: var(--or);
+}
+
+.wedesain-shell .cir:active {
+  transform: scale(0.92);
+}
+
+.wedesain-shell .pub {
+  position: relative;
+  overflow: hidden;
+  border: 0;
+  background: var(--or);
+  color: #fff;
+  font: 600 13px var(--bd);
+  padding: 9px 18px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: transform 0.15s, box-shadow 0.2s;
+  white-space: nowrap;
+}
+
+.wedesain-shell .pub:hover {
+  box-shadow: 0 8px 18px -6px var(--or);
+}
+
+.wedesain-shell .pub:active {
+  transform: scale(0.95);
+}
+
+.wedesain-shell .pub:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.wedesain-shell .pub.sec {
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+
+.wedesain-shell .pub.sec:hover {
+  border-color: var(--or);
+  color: var(--or);
+  box-shadow: none;
+}
+
+.wedesain-shell .usr {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font: 600 13px var(--hd);
+  white-space: nowrap;
+  max-width: 170px;
+}
+
+.wedesain-shell .usr-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wedesain-shell .av {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: linear-gradient(135deg, #ff4d8d, #4f6bff 60%, #2fd4ff);
+  flex-shrink: 0;
+}
+
+.wedesain-shell .rip {
+  position: absolute;
+  border-radius: 50%;
+  background: #ffffff77;
+  transform: scale(0);
+  animation: wbRip 0.6s ease-out forwards;
+  pointer-events: none;
+}
+
+@keyframes wbRip {
+  to {
+    transform: scale(4);
+    opacity: 0;
+  }
+}
+
+/* body */
+.wedesain-shell .bd {
+  display: grid;
+  grid-template-columns: 312px 1fr;
+  min-height: 0;
+  background: var(--bg);
+  background-image: radial-gradient(var(--dot) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.wedesain-shell .side {
+  margin: 20px 0 20px 20px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  border-radius: 4px;
+}
+
+.wedesain-shell .tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  flex-shrink: 0;
+}
+
+.wedesain-shell .tabs button {
+  border: 0;
+  height: 50px;
+  background: var(--tab);
+  color: var(--mut);
+  font: 700 11.5px var(--hd);
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.wedesain-shell .tabs button.on {
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.wedesain-shell .srch {
+  margin: 16px;
+  position: relative;
+}
+
+.wedesain-shell .srch input {
+  width: 100%;
+  border: 0;
+  background: var(--bg);
+  border-radius: 6px;
+  padding: 11px 38px 11px 14px;
+  font-size: 12px;
+}
+
+.wedesain-shell .srch svg {
+  position: absolute;
+  right: 12px;
+  top: 11px;
+  width: 16px;
+  height: 16px;
+  color: var(--mut);
+}
+
+.wedesain-shell .grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-top: 1px solid var(--line);
+}
+
+.wedesain-shell .blk {
+  position: relative;
+  height: 118px;
+  border: 0;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  cursor: pointer;
+  font: 500 12px var(--hd);
+  color: var(--ink);
+  transition: background 0.2s;
+}
+
+.wedesain-shell .blk:nth-child(2n) {
+  border-right: 0;
+}
+
+.wedesain-shell .blk svg.b {
+  width: 54px;
+  height: 40px;
+  fill: none;
+  stroke: #9c9ea8;
+  stroke-width: 1.6;
+  transition: transform 0.3s cubic-bezier(0.3, 1.7, 0.5, 1);
+}
+
+.wedesain-shell .blk:hover svg.b {
+  transform: scale(1.12);
+}
+
+.wedesain-shell .blk:hover {
+  background: var(--bg);
+}
+
+.wedesain-shell .blk.on {
+  color: var(--or);
+  background: var(--orl);
+  outline: 2px dashed var(--or);
+  outline-offset: -8px;
+}
+
+.wedesain-shell .blk.on svg.b {
+  stroke: var(--or);
+}
+
+.wedesain-shell .blk.on::after {
+  content: "✥";
+  position: absolute;
+  right: -11px;
+  top: 50%;
+  margin-top: -11px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--ink);
+  color: #fff;
+  font-size: 12px;
+  display: grid;
+  place-items: center;
+  z-index: 2;
+}
+
+.wedesain-shell .blk:nth-child(2n).on::after {
+  right: 5px;
+}
+
+.wedesain-shell .ed {
+  display: none;
+  padding: 6px 16px 24px;
+}
+
+.wedesain-shell .ed.on {
+  display: block;
+}
+
+.wedesain-shell .gp {
+  display: none;
+}
+
+.wedesain-shell .gp.on {
+  display: block;
+}
+
+.wedesain-shell .ed label {
+  display: block;
+  font: 600 12px var(--hd);
+  margin: 14px 0 5px;
+}
+
+.wedesain-shell .ed input[type="text"],
+.wedesain-shell .ed input[type="date"],
+.wedesain-shell .ed input[type="time"],
+.wedesain-shell .ed textarea {
+  width: 100%;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  padding: 9px 11px;
+  border-radius: 6px;
+  transition: all 0.2s;
+}
+
+.wedesain-shell .ed input:focus,
+.wedesain-shell .ed textarea:focus {
+  outline: 0;
+  border-color: var(--or);
+  box-shadow: 0 0 0 3px var(--orl);
+}
+
+.wedesain-shell .ed textarea {
+  min-height: 80px;
+  resize: vertical;
+}
+
+.wedesain-shell .two {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.wedesain-shell .drop {
+  display: grid;
+  place-items: center;
+  gap: 2px;
+  padding: 14px 12px;
+  border: 2px dashed var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+  color: var(--mut);
+  text-align: center;
+  transition: all 0.2s;
+  font-size: 12px;
+}
+
+.wedesain-shell .drop:hover,
+.wedesain-shell .drop.over {
+  border-color: var(--or);
+  color: var(--or);
+  background: var(--orl);
+}
+
+.wedesain-shell .lnk {
+  border: 0;
+  background: none;
+  color: var(--or);
+  font-weight: 600;
+  cursor: pointer;
+  padding: 6px 0;
+  font-size: 12px;
+}
+
+.wedesain-shell .ed h3 {
+  font: 800 13px var(--hd);
+  margin: 20px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.wedesain-shell .ed .who {
+  margin: 10px 0 0;
+  color: var(--mut);
+  font-size: 12px;
+}
+
+/* Crop controls inside EDIT tab */
+.wedesain-shell .crop-box {
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.wedesain-shell .crop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  font: 600 11.5px var(--hd);
+}
+
+.wedesain-shell .crop-head small {
+  color: var(--mut);
+  font: 500 11px var(--bd);
+  font-variant-numeric: tabular-nums;
+}
+
+.wedesain-shell .crop-pad {
+  display: grid;
+  grid-template-columns: repeat(3, 34px);
+  gap: 6px;
+  justify-content: center;
+  margin-bottom: 10px;
+}
+
+.wedesain-shell .crop-pad button {
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  font-weight: 700;
+  font-size: 13px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.wedesain-shell .crop-pad button:hover {
+  border-color: var(--or);
+  color: var(--or);
+  background: var(--orl);
+}
+
+.wedesain-shell .crop-pad button:active {
+  transform: scale(0.94);
+}
+
+.wedesain-shell .crop-zoom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.wedesain-shell .crop-zoom button {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  font-weight: 700;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.wedesain-shell .crop-zoom button:hover {
+  border-color: var(--or);
+  color: var(--or);
+}
+
+.wedesain-shell .crop-zoom input[type="range"] {
+  flex: 1;
+  accent-color: var(--or);
+  cursor: pointer;
+}
+
+.wedesain-shell .crop-zoom span {
+  min-width: 40px;
+  text-align: right;
+  font: 600 11px var(--hd);
+  font-variant-numeric: tabular-nums;
+}
+
+.wedesain-shell .crop-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.wedesain-shell .crop-reset {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font: 600 11px var(--hd);
+  cursor: pointer;
+}
+
+.wedesain-shell .crop-reset:hover {
+  border-color: var(--or);
+  color: var(--or);
+}
+
+/* Saved media strip inside EDIT tab */
+.wedesain-shell .media-box {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.wedesain-shell .media-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font: 600 11px var(--hd);
+  color: var(--mut);
+  margin-bottom: 8px;
+}
+
+.wedesain-shell .media-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.wedesain-shell .media-item {
+  position: relative;
+  aspect-ratio: 1;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1.5px solid var(--line);
+  background: var(--panel);
+  cursor: pointer;
+}
+
+.wedesain-shell .media-item:hover {
+  border-color: var(--or);
+}
+
+.wedesain-shell .media-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.wedesain-shell .media-del {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 50%;
+  background: #16162bcc;
+  color: #fff;
+  font-size: 11px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.wedesain-shell .media-del:hover {
+  background: var(--or);
+}
+
+/* canvas */
+.wedesain-shell .cvw {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  margin: 20px;
+}
+
+.wedesain-shell .ctl {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  height: 48px;
+}
+
+.wedesain-shell .pgt {
+  display: flex;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  height: 48px;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 3px 3px 0 0;
+}
+
+.wedesain-shell .pgt button {
+  border: 0;
+  background: none;
+  padding: 6px 16px;
+  font: 500 13px var(--hd);
+  color: var(--mut);
+  cursor: pointer;
+}
+
+.wedesain-shell .pgt button.on {
+  color: var(--ink);
+}
+
+.wedesain-shell .pgt button + button {
+  border-left: 1px solid var(--line);
+}
+
+.wedesain-shell .pgt button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.wedesain-shell .ctl .cir {
+  margin-bottom: 6px;
+  width: 30px;
+  height: 30px;
+}
+
+.wedesain-shell .ctl .cir svg {
+  width: 15px;
+  height: 15px;
+}
+
+.wedesain-shell .zm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 600 11px var(--hd);
+  margin-bottom: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wedesain-shell .zm span {
+  min-width: 38px;
+  text-align: center;
+}
+
+.wedesain-shell .cv {
+  flex: 1;
+  overflow: auto;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  min-height: 0;
+}
+
+.wedesain-shell .wrap {
+  position: relative;
+  transition: width 0.35s cubic-bezier(0.3, 1.2, 0.4, 1), height 0.35s cubic-bezier(0.3, 1.2, 0.4, 1);
+  box-shadow: 0 10px 40px -16px #16162b55;
+}
+
+.wedesain-shell #wb-fit {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+
+/* ---------- POSTER ---------- */
+.wedesain-shell #wb-poster {
+  --u: 1;
+  --pb: #f7f7fd;
+  --hl: #e4e4f1;
+  --ac: #d9552f;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  color: #16162b;
+  font: 400 calc(var(--u) * 16px) / 1.5 var(--bd);
+}
+
+.wedesain-shell #wb-poster[data-t="lomba"] {
+  --pb: #fff4e6;
+  --hl: #ffdcae;
+  --ac: #e08a00;
+}
+
+.wedesain-shell #wb-poster[data-t="loker"] {
+  --pb: #eaf6f1;
+  --hl: #cdebdd;
+  --ac: #1f9d6b;
+}
+
+.wedesain-shell #wb-poster.pop .main,
+.wedesain-shell #wb-poster.pop .np {
+  animation: wbPop 0.45s cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+
+@keyframes wbPop {
+  from {
+    opacity: 0.3;
+    transform: scale(0.96);
+  }
+}
+
+.wedesain-shell #wb-poster * {
+  user-select: none;
+}
+
+.wedesain-shell #wb-poster [contenteditable] {
+  user-select: text;
+  cursor: text;
+  outline: 2px solid var(--or);
+}
+
+.wedesain-shell #wb-poster .ed-sel {
+  outline: 2px dashed #ff7a2e;
+  outline-offset: 3px;
+  cursor: move;
+  touch-action: none;
+}
+
+.wedesain-shell .main {
+  position: relative;
+  flex: 1;
+  background: var(--pb);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 3.6em 2em 2.4em;
+  gap: 1.4em;
+  min-height: 0;
+}
+
+.wedesain-shell .nav {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #fff;
+  padding: 0.9em 2.6em 1em;
+  border-radius: 0 0 2em 2em;
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  font: 800 italic 1.1em var(--hd);
+  box-shadow: 0 0.4em 1.4em -0.8em #16162b33;
+  white-space: nowrap;
+  z-index: 4;
+}
+
+.wedesain-shell .nav i {
+  width: 1.3em;
+  height: 1.3em;
+  border-radius: 50%;
+  background: #1d34d8;
+  display: block;
+}
+
+.wedesain-shell .nav img {
+  height: 1.6em;
+  max-width: 6em;
+  object-fit: contain;
+}
+
+.wedesain-shell .pic {
+  width: 100%;
+  flex: 0 0 31%;
+  border-radius: 1.2em;
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(135deg, var(--hl), #fff);
+  display: grid;
+  place-items: center;
+  font-size: 4em;
+  z-index: 1;
+}
+
+.wedesain-shell .pic img,
+.wedesain-shell .ph2 img,
+.wedesain-shell .ph3 img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 50%;
+  transform-origin: center center;
+  max-width: none;
+  max-height: none;
+}
+
+.wedesain-shell .sel {
+  position: relative;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 0.7em;
+  padding: 1.4em 1.2em;
+  z-index: 2;
+}
+
+.wedesain-shell .sel.on {
+  outline: 0.14em dashed var(--ac);
+}
+
+.wedesain-shell .sel.on::before {
+  content: attr(data-tag);
+  position: absolute;
+  right: 0;
+  top: -2.2em;
+  background: var(--ac);
+  color: #fff;
+  font: 500 0.72em var(--bd);
+  padding: 0.55em 1.6em;
+  border-radius: 0.3em 0.3em 0 0;
+}
+
+.wedesain-shell .kat {
+  font: 500 0.72em var(--bd);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.wedesain-shell #wb-poster h1 {
+  margin: 0;
+  font: 800 2.55em/1.22 var(--hd);
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+  color: #16162b;
+}
+
+.wedesain-shell #wb-poster h1 span {
+  background: var(--hl);
+  padding: 0.04em 0.3em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.wedesain-shell .ds {
+  margin: 0;
+  color: #585a6b;
+  max-width: 30em;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.wedesain-shell .meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5em;
+}
+
+.wedesain-shell .meta span {
+  background: #fff;
+  border-radius: 2em;
+  padding: 0.35em 1em;
+  font-size: 0.82em;
+  font-weight: 500;
+  box-shadow: 0 0.2em 0.8em -0.4em #16162b33;
+}
+
+.wedesain-shell .cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 1.4em;
+  background: #16162b;
+  color: #fff;
+  border-radius: 3em;
+  padding: 0.45em 1.8em 0.45em 0.45em;
+  font: 600 0.9em var(--bd);
+  box-shadow: 0 1em 1.8em -1em #16162b99;
+  z-index: 2;
+}
+
+.wedesain-shell .cta i {
+  width: 2.3em;
+  height: 2.3em;
+  border-radius: 50%;
+  background: #fff;
+  color: var(--ac);
+  display: grid;
+  place-items: center;
+}
+
+.wedesain-shell .cta i svg {
+  width: 1em;
+  height: 1em;
+}
+
+.wedesain-shell .soc {
+  display: flex;
+  gap: 0.6em;
+  margin-top: auto;
+  z-index: 2;
+}
+
+.wedesain-shell .soc i {
+  width: 1.9em;
+  height: 1.9em;
+  border-radius: 50%;
+  background: #fff;
+  display: grid;
+  place-items: center;
+  font: 700 0.6em var(--hd);
+  color: #9a9cab;
+  font-style: normal;
+  box-shadow: 0 0.2em 0.6em -0.3em #16162b44;
+}
+
+.wedesain-shell .shp1 {
+  position: absolute;
+  left: 2.4em;
+  bottom: 35%;
+  width: 2.6em;
+  height: 2.6em;
+  border: 0.9em solid #7ca78b;
+  border-right-color: transparent;
+  border-radius: 50%;
+  transform: rotate(-30deg);
+  pointer-events: none;
+}
+
+.wedesain-shell .shp2 {
+  position: absolute;
+  right: 2.6em;
+  bottom: 33%;
+  width: 2.6em;
+  height: 2.6em;
+  pointer-events: none;
+}
+
+.wedesain-shell .spn {
+  display: flex;
+  justify-content: space-around;
+  align-items: center;
+  gap: 1em;
+  padding: 1.5em 2em;
+  background: #fff;
+  font: 700 1em var(--hd);
+  color: #9a9cab;
+  flex-wrap: wrap;
+}
+
+.wedesain-shell .hide {
+  display: none !important;
+}
+
+.wedesain-shell #wb-poster.land .main {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-content: center;
+  justify-content: center;
+  padding: 4.6em 3em 2em;
+  gap: 2em;
+}
+
+.wedesain-shell #wb-poster.land .pic {
+  flex: 0 0 38%;
+  width: auto;
+  height: 70%;
+  order: 2;
+}
+
+.wedesain-shell #wb-poster.land .sel {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+.wedesain-shell #wb-poster.land .soc {
+  position: absolute;
+  bottom: 1em;
+}
+
+.wedesain-shell #wb-poster.land .shp1,
+.wedesain-shell #wb-poster.land .shp2 {
+  bottom: 12%;
+}
+
+.wedesain-shell #wb-poster.blockonly .nav,
+.wedesain-shell #wb-poster.blockonly .soc,
+.wedesain-shell #wb-poster.blockonly .spn,
+.wedesain-shell #wb-poster.blockonly .shp1,
+.wedesain-shell #wb-poster.blockonly .shp2 {
+  display: none;
+}
+
+/* Special templates: koran1, koran2, juara, ultah — strict isolation (anti-overlay) */
+.wedesain-shell .np {
+  display: none;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  font-family: var(--bd);
+  color: #16162b;
+  isolation: isolate;
+}
+
+.wedesain-shell #wb-poster[data-t^="koran"] .main,
+.wedesain-shell #wb-poster[data-t^="koran"] .spn,
+.wedesain-shell #wb-poster[data-t="juara"] .main,
+.wedesain-shell #wb-poster[data-t="juara"] .spn,
+.wedesain-shell #wb-poster[data-t="ultah"] .main,
+.wedesain-shell #wb-poster[data-t="ultah"] .spn {
+  display: none;
+}
+
+.wedesain-shell #wb-poster[data-t="koran1"] .np1,
+.wedesain-shell #wb-poster[data-t="koran2"] .np2,
+.wedesain-shell #wb-poster[data-t="juara"] .np3,
+.wedesain-shell #wb-poster[data-t="ultah"] .np4 {
+  display: block;
+}
+
+.wedesain-shell .npi {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 640px;
+  height: 960px;
+  margin: -480px 0 0 -320px;
+  transform: scale(var(--ns, 1));
+  overflow: hidden;
+}
+
+.wedesain-shell .np1 {
+  background: linear-gradient(180deg, #4468e0, #8d9cc0 48%, #f2d65c);
+}
+
+.wedesain-shell .np2 {
+  background: #1d4fc6;
+}
+
+.wedesain-shell svg.hd {
+  position: absolute;
+  width: 120px;
+  height: 200px;
+  z-index: 3;
+  filter: drop-shadow(0 6px 8px #0003);
+}
+
+.wedesain-shell svg.hd.r {
+  transform: scaleX(-1);
+}
+
+.wedesain-shell .np1 svg.hd.l {
+  left: 50px;
+  top: 330px;
+}
+
+.wedesain-shell .np1 svg.hd.r {
+  right: 26px;
+  top: 430px;
+}
+
+.wedesain-shell .np2 svg.hd.l {
+  left: -20px;
+  top: 350px;
+}
+
+.wedesain-shell .np2 svg.hd.r {
+  right: -20px;
+  top: 300px;
+}
+
+.wedesain-shell .ph2 {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(135deg, #c9d3f2, #eef1fb);
+  display: grid;
+  place-items: center;
+  font-size: 28px;
+}
+
+.wedesain-shell .so {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: 500 14px var(--bd);
+}
+
+.wedesain-shell .so i {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #fff;
+  color: #16162b;
+  display: grid;
+  place-items: center;
+  font: 800 9px var(--hd);
+  font-style: normal;
+  border: 1.5px solid #16162b;
+}
+
+.wedesain-shell .c1 {
+  position: absolute;
+  left: 46px;
+  top: 196px;
+  width: 548px;
+  height: 548px;
+  border-radius: 50%;
+  background: #3b5fd8;
+  border: 9px solid #fff;
+  box-shadow: 0 0 0 2px #16162b;
+}
+
+.wedesain-shell .sp1 {
+  position: absolute;
+  fill: #fff;
+  stroke: #16162b;
+  stroke-width: 2.5;
+}
+
+.wedesain-shell .bs {
+  position: absolute;
+  left: 18px;
+  top: 640px;
+  width: 92px;
+  height: 92px;
+  z-index: 4;
+}
+
+.wedesain-shell .lg1 {
+  position: absolute;
+  right: 28px;
+  top: 24px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #fff;
+  font: 800 22px var(--hd);
+  z-index: 4;
+}
+
+.wedesain-shell .lg1 img {
+  height: 40px;
+  max-width: 150px;
+  object-fit: contain;
+}
+
+.wedesain-shell .pp1 {
+  position: absolute;
+  left: 118px;
+  top: 96px;
+  width: 410px;
+  height: 590px;
+  background: #fbfbfb;
+  transform: rotate(-4deg);
+  box-shadow: 0 20px 40px -14px #0008;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  z-index: 2;
+}
+
+.wedesain-shell .mh {
+  font: 800 40px/1.05 var(--hd);
+  color: #1e3a9f;
+  text-align: center;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.wedesain-shell .sub {
+  font: 500 9px var(--bd);
+  letter-spacing: 0.45em;
+  text-align: center;
+  text-transform: uppercase;
+  color: #4a5170;
+}
+
+.wedesain-shell .col {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: 6px;
+  height: 190px;
+}
+
+.wedesain-shell .col .ph2:first-child {
+  grid-row: span 2;
+}
+
+.wedesain-shell .bn {
+  background: #2146b5;
+  color: #fff;
+  font: 800 italic 26px/1.1 var(--hd);
+  text-transform: uppercase;
+  padding: 10px 12px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.wedesain-shell .bx {
+  border: 1.5px solid #2146b5;
+  padding: 10px 14px;
+  font: 600 13px/1.5 var(--bd);
+  color: #1e3a9f;
+  white-space: pre-line;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.wedesain-shell .ft1 {
+  display: flex;
+  justify-content: space-between;
+  font: 500 9px var(--bd);
+  color: #4a5170;
+}
+
+.wedesain-shell .dg1 {
+  position: absolute;
+  right: 22px;
+  top: 548px;
+  width: 206px;
+  background: #fff;
+  border: 2px solid #16162b;
+  border-radius: 3px;
+  z-index: 5;
+}
+
+.wedesain-shell .dg1 .bar {
+  height: 16px;
+  background: #f5b81c;
+  border-bottom: 2px solid #16162b;
+}
+
+.wedesain-shell .dg1 p {
+  margin: 0;
+  padding: 12px 12px 6px;
+  font: 500 17px/1.2 var(--bd);
+  text-transform: uppercase;
+}
+
+.wedesain-shell .dg1 .yn {
+  display: flex;
+  gap: 6px;
+  padding: 4px 12px 12px;
+}
+
+.wedesain-shell .dg1 .yn i {
+  flex: 1;
+  font: 500 12px var(--bd);
+  font-style: normal;
+  text-align: center;
+  border: 1.5px solid #16162b;
+  padding: 2px 0;
+  background: #f5b81c;
+}
+
+.wedesain-shell .dg1 .yn i + i {
+  background: #fff;
+}
+
+.wedesain-shell .bt1 {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 790px;
+  text-align: center;
+  font: 600 16px/1.5 var(--bd);
+  white-space: pre-line;
+  padding: 0 40px;
+  z-index: 4;
+}
+
+.wedesain-shell .np1 .soc2 {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  top: 886px;
+  display: flex;
+  justify-content: center;
+  gap: 18px;
+  z-index: 4;
+}
+
+.wedesain-shell .hd2 {
+  position: absolute;
+  left: 0;
+  top: 0;
+  background: #fff;
+  border-radius: 0 0 46px 0;
+  padding: 14px 30px 18px 22px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 340px;
+  color: #1c3f94;
+  font: 800 17px/1.15 var(--hd);
+  z-index: 4;
+}
+
+.wedesain-shell .hd2 img {
+  height: 52px;
+  max-width: 90px;
+  object-fit: contain;
+}
+
+.wedesain-shell .ht {
+  position: absolute;
+  right: 26px;
+  top: 24px;
+  max-width: 190px;
+  text-align: right;
+  color: #fff;
+  font: 700 italic 15px/1.2 var(--hd);
+  z-index: 4;
+}
+
+.wedesain-shell .pp2 {
+  position: absolute;
+  left: 34px;
+  top: 116px;
+  width: 572px;
+  height: 600px;
+  background: #f4f2ee;
+  box-shadow: 0 18px 30px -12px #0006;
+  padding: 22px 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  z-index: 2;
+}
+
+.wedesain-shell .dl {
+  display: flex;
+  justify-content: space-between;
+  font: 700 12px var(--bd);
+  text-transform: uppercase;
+  border-bottom: 1px solid #2b5fd0;
+  padding-bottom: 8px;
+}
+
+.wedesain-shell .mt {
+  text-align: center;
+  font: 800 54px/1.1 var(--hd);
+  white-space: nowrap;
+  border-bottom: 1px solid #2b5fd0;
+  padding-bottom: 10px;
+}
+
+.wedesain-shell .mt b {
+  color: #1f49b8;
+}
+
+.wedesain-shell .mt em {
+  color: #e3b92e;
+  font-style: normal;
+}
+
+.wedesain-shell .r2 {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  gap: 20px;
+  align-items: center;
+}
+
+.wedesain-shell .r2.nof {
+  grid-template-columns: 1fr;
+}
+
+.wedesain-shell .r2 .ph2 {
+  height: 150px;
+}
+
+.wedesain-shell .jd {
+  font: 800 25px/1.12 var(--hd);
+  text-transform: uppercase;
+  color: #14224d;
+  overflow-wrap: anywhere;
+}
+
+.wedesain-shell .ds2 {
+  font: 400 15px/1.45 var(--bd);
+  color: #2a2f45;
+  white-space: pre-line;
+}
+
+.wedesain-shell .rb2 {
+  display: flex;
+  align-items: center;
+}
+
+.wedesain-shell .rb2::before,
+.wedesain-shell .rb2::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: #2b5fd0;
+}
+
+.wedesain-shell .rb2 span {
+  background: #1f49b8;
+  color: #fff;
+  font: 600 16px var(--bd);
+  padding: 8px 24px;
+}
+
+.wedesain-shell .bg2 {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 18px;
+  align-items: center;
+  border-bottom: 1px solid #2b5fd0;
+  padding-bottom: 12px;
+  margin-top: auto;
+}
+
+.wedesain-shell .sr {
+  font: 800 80px/1 var(--hd);
+  color: #e3b92e;
+  letter-spacing: -0.06em;
+}
+
+.wedesain-shell .s2 {
+  font: 800 21px/1.15 var(--hd);
+  color: #14224d;
+  text-transform: uppercase;
+}
+
+.wedesain-shell .bt2 {
+  position: absolute;
+  left: 34px;
+  top: 742px;
+  width: 420px;
+  color: #fff;
+  font: 400 15px/1.5 var(--bd);
+  white-space: pre-line;
+  z-index: 4;
+}
+
+.wedesain-shell .np2 .soc2 {
+  position: absolute;
+  left: 34px;
+  right: 34px;
+  bottom: 44px;
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: #fff;
+  z-index: 4;
+}
+
+/* Template Picker */
+.wedesain-shell .tph {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 18px 16px 4px;
+}
+
+.wedesain-shell .tph h2 {
+  margin: 0;
+  font: 800 16px var(--hd);
+}
+
+.wedesain-shell .tph span {
+  font-size: 12px;
+  color: var(--mut);
+}
+
+.wedesain-shell .tch {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 10px 16px 14px;
+}
+
+.wedesain-shell .tch button {
+  border: 1.5px solid var(--line);
+  background: var(--panel);
+  border-radius: 20px;
+  padding: 5px 13px;
+  font: 500 12px var(--bd);
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.wedesain-shell .tch button:hover {
+  border-color: var(--or);
+}
+
+.wedesain-shell .tch button[aria-pressed="true"] {
+  background: var(--or);
+  border-color: var(--or);
+  color: #fff;
+}
+
+.wedesain-shell .tl2 {
+  display: grid;
+  gap: 10px;
+  padding: 0 16px 20px;
+}
+
+.wedesain-shell .tc {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  text-align: left;
+  width: 100%;
+  padding: 10px;
+  border: 1.5px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.wedesain-shell .tc:hover {
+  transform: translateX(3px);
+  border-color: var(--or);
+}
+
+.wedesain-shell .tc.on {
+  border: 2px dashed var(--or);
+  background: var(--orl);
+}
+
+.wedesain-shell .tc strong {
+  display: block;
+  font: 700 14px var(--hd);
+}
+
+.wedesain-shell .tc span {
+  font-size: 12px;
+  color: var(--mut);
+}
+
+.wedesain-shell .tc em {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  font: 600 10px var(--bd);
+  font-style: normal;
+  background: var(--or);
+  color: #fff;
+  padding: 2px 8px;
+  border-radius: 10px;
+}
+
+.wedesain-shell .th {
+  position: relative;
+  flex: none;
+  width: 62px;
+  height: 82px;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 1px solid #0001;
+  background: var(--a);
+}
+
+.wedesain-shell .th i {
+  position: absolute;
+  display: block;
+  border-radius: 2px;
+}
+
+.wedesain-shell .th i:nth-child(1) {
+  left: 7px;
+  right: 7px;
+  top: 8px;
+  height: 30px;
+  background: var(--b);
+}
+
+.wedesain-shell .th i:nth-child(2) {
+  left: 9px;
+  right: 14px;
+  top: 46px;
+  height: 6px;
+  background: var(--c);
+}
+
+.wedesain-shell .th i:nth-child(3) {
+  left: 9px;
+  right: 28px;
+  top: 58px;
+  height: 4px;
+  background: var(--c);
+  opacity: 0.5;
+}
+
+.wedesain-shell .th[data-th="berita"] {
+  --a: #f7f7fd;
+  --b: #d3d7f0;
+  --c: #16162b;
+}
+
+.wedesain-shell .th[data-th="lomba"] {
+  --a: #fff4e6;
+  --b: #ffd08a;
+  --c: #1a1300;
+}
+
+.wedesain-shell .th[data-th="loker"] {
+  --a: #eaf6f1;
+  --b: #a9dcc3;
+  --c: #0d3b2a;
+}
+
+.wedesain-shell .th[data-th="koran1"] {
+  --a: linear-gradient(#4468e0, #f2d65c);
+  --b: #fff;
+  --c: #fff;
+}
+
+.wedesain-shell .th[data-th="koran2"] {
+  --a: #1d4fc6;
+  --b: #f4f2ee;
+  --c: #e3b92e;
+}
+
+.wedesain-shell .th[data-th^="koran"] i:nth-child(1) {
+  top: 6px;
+  height: 48px;
+  transform: rotate(-3deg);
+}
+
+.wedesain-shell .th[data-th^="koran"] i:nth-child(2) {
+  top: 60px;
+}
+
+.wedesain-shell .th[data-th^="koran"] i:nth-child(3) {
+  top: 70px;
+}
+
+.wedesain-shell .th[data-th="juara"] {
+  --a: linear-gradient(#5a2620, #1536c9);
+  --b: #ececec;
+  --c: #fff;
+}
+
+.wedesain-shell .th[data-th="ultah"] {
+  --a: #1a55e0;
+  --b: #fff;
+  --c: #f6d34a;
+}
+
+.wedesain-shell .tplb {
+  margin-bottom: 8px;
+  border: 0;
+  background: var(--or);
+  color: #fff;
+  font: 600 12px var(--bd);
+  padding: 7px 16px;
+  border-radius: 20px;
+  cursor: pointer;
+  transition: transform 0.15s, box-shadow 0.2s;
+}
+
+.wedesain-shell .tplb:hover {
+  box-shadow: 0 8px 16px -6px var(--or);
+}
+
+/* Juara template (np3) */
+.wedesain-shell .np3 {
+  background: linear-gradient(180deg, #5b2721 0, #4b1f1b 38%, #34267f 58%, #1639c9 76%, #1536c9);
+}
+
+.wedesain-shell .np3 .cl,
+.wedesain-shell .np3 .cr {
+  position: absolute;
+  top: 0;
+  width: 128px;
+  height: 520px;
+  background: repeating-linear-gradient(90deg, #c43b32 0 16px, #9a2a23 16px 30px, #d9524a 30px 40px);
+  clip-path: polygon(0 0, 100% 0, 90% 28%, 78% 55%, 52% 100%, 0 100%);
+}
+
+.wedesain-shell .np3 .cl {
+  left: 0;
+}
+
+.wedesain-shell .np3 .cr {
+  right: 0;
+  transform: scaleX(-1);
+}
+
+.wedesain-shell .str {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 640px;
+  height: 420px;
+}
+
+.wedesain-shell .w0 {
+  position: absolute;
+  top: 34px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  color: #fff;
+  font: 500 15px var(--bd);
+}
+
+.wedesain-shell .kt {
+  position: absolute;
+  top: 80px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  color: #fff;
+  font: 400 23px var(--bd);
+}
+
+.wedesain-shell .jt {
+  position: absolute;
+  top: 122px;
+  left: 70px;
+  right: 70px;
+  text-align: center;
+  color: #fff;
+  font: 400 68px/0.98 "Instrument Serif", Georgia, serif;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+
+.wedesain-shell .sp3 {
+  position: absolute;
+  top: 278px;
+  left: 130px;
+  right: 130px;
+  background: #fbf1df;
+  border-radius: 30px;
+  padding: 9px 20px;
+  text-align: center;
+  font: 500 15px var(--bd);
+  color: #2a2230;
+}
+
+.wedesain-shell .sp3 b {
+  color: #3b5bdb;
+  font-weight: 600;
+  margin-right: 14px;
+  padding-right: 14px;
+  border-right: 1px solid #bbb;
+}
+
+.wedesain-shell .wl {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 372px;
+  display: flex;
+  justify-content: center;
+  gap: 22px;
+}
+
+.wedesain-shell .wb {
+  width: 190px;
+}
+
+.wedesain-shell .wc {
+  position: relative;
+  height: 270px;
+  background: #ececec;
+  border-radius: 14px;
+  padding: 10px;
+  box-shadow: 0 14px 24px -10px #0008;
+  transform: rotate(var(--r, 0deg));
+}
+
+.wedesain-shell #wb1 .wc {
+  --r: -4deg;
+}
+
+.wedesain-shell #wb3 .wc {
+  --r: 4deg;
+}
+
+.wedesain-shell .wl[data-n="2"] #wb1 .wc {
+  --r: -3deg;
+}
+
+.wedesain-shell .wl[data-n="2"] #wb2 .wc {
+  --r: 3deg;
+}
+
+.wedesain-shell .wl[data-n="1"] .wc {
+  transform: scale(1.28);
+}
+
+.wedesain-shell .wl[data-n="1"] .wb {
+  margin-top: 30px;
+}
+
+.wedesain-shell .wl[data-n="1"] .wt {
+  margin-top: 60px;
+  text-align: center;
+}
+
+.wedesain-shell .cp {
+  position: absolute;
+  top: -22px;
+  left: 50%;
+  margin-left: -14px;
+  width: 30px;
+  height: 40px;
+  border-radius: 5px;
+  transform: rotate(10deg);
+}
+
+.wedesain-shell .ph3 {
+  position: relative;
+  height: 178px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: linear-gradient(135deg, #8ab4d8, #e8c9a0);
+  display: grid;
+  place-items: center;
+  font-size: 34px;
+}
+
+.wedesain-shell #wb2 .ph3 {
+  background: linear-gradient(135deg, #f6a15a, #f7c28f);
+}
+
+.wedesain-shell #wb3 .ph3 {
+  background: linear-gradient(135deg, #a7b86a, #d4dc9e);
+}
+
+.wedesain-shell .wn {
+  margin: 10px 0 0;
+  font: 600 14px/1.25 var(--bd);
+  color: #111;
+  overflow-wrap: anywhere;
+  padding-right: 40px;
+}
+
+.wedesain-shell .wr {
+  position: absolute;
+  left: 14px;
+  bottom: 12px;
+  font: 400 9px var(--bd);
+  color: #4a63d8;
+}
+
+.wedesain-shell .bd3 {
+  position: absolute;
+  right: -8px;
+  bottom: -8px;
+  width: 48px;
+  height: 48px;
+  border-radius: 38% 62% 45% 55% / 52% 40% 60% 48%;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font: 800 20px var(--hd);
+}
+
+.wedesain-shell .wt {
+  margin-top: 22px;
+  color: #fff;
+}
+
+.wedesain-shell .wt b {
+  display: block;
+  font: 500 22px var(--bd);
+  margin-bottom: 6px;
+  color: #e9ecff;
+}
+
+.wedesain-shell .wt p {
+  margin: 0 0 12px;
+  font: 400 13.5px/1.4 var(--bd);
+  min-height: 56px;
+}
+
+.wedesain-shell .wt span {
+  display: inline-block;
+  background: #1b1b22;
+  padding: 8px 14px;
+  border-radius: 7px;
+  font: 500 12px var(--bd);
+}
+
+.wedesain-shell .ft3 {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 92px;
+  background: radial-gradient(circle 12px at 12px 0, #1536c9 98%, transparent 100%) 0 0/24px 24px repeat-x,
+    #fbf1df;
+  padding: 0 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  color: #1a1a22;
+  font: 500 15px/1.4 var(--bd);
+}
+
+.wedesain-shell .ft3 b {
+  color: #8a5a14;
+  font-weight: 700;
+}
+
+.wedesain-shell .ft3 .k {
+  white-space: pre-line;
+}
+
+/* Ultah template (np4) */
+.wedesain-shell .np4 {
+  background-color: #1446c4;
+  background-image: linear-gradient(#ffffff0d 1px, transparent 1px),
+    linear-gradient(90deg, #ffffff0d 1px, transparent 1px),
+    linear-gradient(180deg, #1b5be6, #1340b8);
+  background-size: 30px 30px, 30px 30px, auto;
+}
+
+.wedesain-shell #wb-poster[data-t="ultah"] .npi {
+  width: 540px;
+  margin-left: -270px;
+  transform: scale(var(--ns2, 1));
+}
+
+.wedesain-shell .lu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 34px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  color: #fff;
+  font: 800 20px var(--hd);
+  z-index: 4;
+}
+
+.wedesain-shell .lu img {
+  height: 68px;
+  max-width: 220px;
+  object-fit: contain;
+}
+
+.wedesain-shell .tt {
+  position: absolute;
+  left: 44px;
+  right: 30px;
+  top: 156px;
+  transform: rotate(-4deg);
+  color: #0f3f9f;
+  font: 800 58px/0.98 var(--hd);
+  letter-spacing: -0.02em;
+  z-index: 5;
+  text-shadow: 3px 3px 0 #fff, -3px 3px 0 #fff, 3px -3px 0 #fff, -3px -3px 0 #fff,
+    0 4px 0 #fff, 0 -4px 0 #fff, 4px 0 0 #fff, -4px 0 0 #fff, 0 8px 14px #0004;
+}
+
+.wedesain-shell .tt .s0 {
+  float: left;
+  height: 0.373em;
+  font: 400 2.586em/0.373 "Great Vibes", cursive;
+  color: #ff4f9e;
+  margin: 0 6px 0 0;
+  letter-spacing: 0;
+}
+
+.wedesain-shell .fr {
+  position: absolute;
+  left: 92px;
+  top: 286px;
+  width: 356px;
+  height: 476px;
+  background: #fff;
+  box-shadow: 0 18px 30px -12px #0007;
+  border-radius: 3px;
+  z-index: 2;
+}
+
+.wedesain-shell .fr .ph2 {
+  position: absolute;
+  left: 26px;
+  right: 26px;
+  top: 8px;
+  height: 342px;
+  background: radial-gradient(circle at 78% 30%, #fff7a6 0, #fff7a600 52%), #2b63e6;
+  font-size: 60px;
+}
+
+.wedesain-shell .sg {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 14px;
+  text-align: center;
+  font: 400 62px/1 "Great Vibes", cursive;
+  color: #111;
+  overflow-wrap: anywhere;
+}
+
+.wedesain-shell .qt {
+  position: absolute;
+  left: 60px;
+  right: 60px;
+  top: 788px;
+  text-align: center;
+  color: #fff1a8;
+  font: 400 16px/1.5 var(--bd);
+  z-index: 4;
+}
+
+.wedesain-shell .qt::before {
+  content: "“";
+  display: block;
+  font: 800 40px/0.8 var(--hd);
+  color: #f6c93f;
+  margin-bottom: 6px;
+}
+
+.wedesain-shell .bl {
+  position: absolute;
+  border-radius: 50% 50% 48% 48%;
+  background: radial-gradient(circle at 35% 28%, #ffb0d8, #f2429f 62%, #c92b83);
+  filter: blur(1.2px);
+  box-shadow: inset -6px -10px 18px #a0206a66;
+}
+
+.wedesain-shell .cf {
+  position: absolute;
+  width: 44px;
+  height: 20px;
+  background: linear-gradient(135deg, #f7d56a, #c8932a);
+  transform: rotate(var(--r));
+  box-shadow: 0 2px 4px #0003;
+}
+
+.wedesain-shell .np4 .soc2 {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 900px;
+  display: flex;
+  justify-content: center;
+  gap: 20px;
+  color: #fff;
+  z-index: 4;
+}
+
+/* Inspector & context menu */
+.wedesain-shell #wb-insp,
+.wedesain-shell #wb-ctx {
+  position: absolute;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 14px 34px -14px #0007;
+  z-index: 25;
+}
+
+.wedesain-shell #wb-insp {
+  display: none;
+  right: 12px;
+  top: 62px;
+  width: 236px;
+  max-height: calc(100% - 74px);
+  overflow: auto;
+  padding: 12px;
+  font-size: 12px;
+}
+
+.wedesain-shell #wb-insp label {
+  display: grid;
+  grid-template-columns: 74px 1fr;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+
+.wedesain-shell #wb-insp input,
+.wedesain-shell #wb-insp select {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  border-radius: 5px;
+  padding: 4px 6px;
+}
+
+.wedesain-shell #wb-insp input[type="color"] {
+  height: 28px;
+  padding: 2px;
+}
+
+.wedesain-shell #wb-insp .br {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 7px;
+}
+
+.wedesain-shell #wb-insp button {
+  flex: 1;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 5px;
+  padding: 5px;
+  cursor: pointer;
+}
+
+.wedesain-shell #wb-insp button:hover {
+  border-color: var(--or);
+}
+
+.wedesain-shell #wb-ctx {
+  display: none;
+  position: fixed;
+  min-width: 210px;
+  padding: 5px;
+  z-index: 95;
+}
+
+.wedesain-shell #wb-ctx button {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  border: 0;
+  background: none;
+  padding: 7px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 12px;
+  text-align: left;
+}
+
+.wedesain-shell #wb-ctx button:hover {
+  background: var(--orl);
+  color: var(--or);
+}
+
+.wedesain-shell #wb-ctx small {
+  color: var(--mut);
+}
+
+/* Modals & Toast */
+.wedesain-shell .mo {
+  position: fixed;
+  inset: 0;
+  background: #0f0b0a88;
+  display: none;
+  place-items: center;
+  z-index: 80;
+  padding: 16px;
+  backdrop-filter: blur(3px);
+}
+
+.wedesain-shell .mo.on {
+  display: grid;
+}
+
+.wedesain-shell .md {
+  background: var(--panel);
+  border-radius: 10px;
+  padding: 24px;
+  width: min(500px, 100%);
+  max-height: 92vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+}
+
+.wedesain-shell .md h2 {
+  font: 800 20px var(--hd);
+  margin: 0 0 4px;
+}
+
+.wedesain-shell .md p {
+  color: var(--mut);
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+
+.wedesain-shell .md label {
+  display: block;
+  font: 600 12px var(--hd);
+  margin: 14px 0 6px;
+}
+
+.wedesain-shell .seg {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wedesain-shell .seg button {
+  flex: 1;
+  padding: 9px 8px;
+  border: 1.5px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  cursor: pointer;
+  font: 500 13px var(--bd);
+  transition: all 0.2s;
+}
+
+.wedesain-shell .seg button:hover {
+  border-color: var(--or);
+}
+
+.wedesain-shell .seg button[aria-pressed="true"] {
+  background: var(--or);
+  border-color: var(--or);
+  color: #fff;
+}
+
+.wedesain-shell .info {
+  margin: 14px 0;
+  padding: 10px 12px;
+  background: var(--orl);
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.wedesain-shell .pub-box {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.wedesain-shell .pub-url {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.wedesain-shell .pub-url input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 6px;
+  padding: 7px 9px;
+  font-size: 12px;
+}
+
+.wedesain-shell .pbar {
+  height: 5px;
+  background: var(--line);
+  border-radius: 5px;
+  overflow: hidden;
+  display: none;
+  margin-top: 10px;
+}
+
+.wedesain-shell .pbar.on {
+  display: block;
+}
+
+.wedesain-shell .pbar i {
+  display: block;
+  height: 100%;
+  width: 40%;
+  background: var(--or);
+  animation: wbLd 1s infinite ease-in-out;
+}
+
+@keyframes wbLd {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(260%);
+  }
+}
+
+/* Home / Projects Overlay */
+.wedesain-shell #wb-home {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: var(--bg);
+  overflow: auto;
+  padding: 28px 16px;
+}
+
+.wedesain-shell #wb-home.on {
+  display: block;
+}
+
+.wedesain-shell #wb-home .in {
+  max-width: 1040px;
+  margin: auto;
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: 20px;
+}
+
+.wedesain-shell #wb-home section {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 20px;
+  align-self: start;
+}
+
+.wedesain-shell #wb-home h2 {
+  margin: 0 0 6px;
+  font: 800 19px var(--hd);
+}
+
+.wedesain-shell #wb-home label {
+  display: block;
+  font-weight: 700;
+  margin: 14px 0 6px;
+  font-size: 13px;
+}
+
+.wedesain-shell #wb-home input,
+.wedesain-shell #wb-home select {
+  width: 100%;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  border-radius: 6px;
+  padding: 9px 11px;
+}
+
+.wedesain-shell #wb-home .g {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+  gap: 8px;
+}
+
+.wedesain-shell #wb-home button {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 6px;
+  padding: 8px 11px;
+  cursor: pointer;
+  font-size: 12.5px;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.wedesain-shell #wb-home button:hover {
+  border-color: var(--or);
+}
+
+.wedesain-shell #wb-home button[aria-pressed="true"] {
+  border-color: var(--or);
+  background: var(--orl);
+  color: var(--or);
+}
+
+.wedesain-shell #wb-home .go {
+  width: 100%;
+  margin-top: 18px;
+  background: var(--or);
+  border-color: var(--or);
+  color: #fff;
+  font-weight: 700;
+  padding: 11px 14px;
+}
+
+.wedesain-shell #wb-home .row,
+.wedesain-shell .ver-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.wedesain-shell #wb-home .row > div,
+.wedesain-shell .ver-row > div {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wedesain-shell #wb-home small,
+.wedesain-shell .ver-row small {
+  display: block;
+  color: var(--mut);
+  font-size: 11.5px;
+}
+
+.wedesain-shell .toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  transform: translate(-50%, 40px);
+  background: #16162b;
+  color: #fff;
+  padding: 10px 18px;
+  border-radius: 8px;
+  font-weight: 500;
+  opacity: 0;
+  pointer-events: none;
+  transition: all 0.35s cubic-bezier(0.3, 1.5, 0.5, 1);
+  z-index: 120;
+  font-size: 13px;
+}
+
+.wedesain-shell .toast.on {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+@media (max-width: 960px) {
+  .wedesain-shell {
+    overflow: auto;
+  }
+  .wedesain-shell .win {
+    display: block;
+    height: auto;
+  }
+  .wedesain-shell .rail {
+    flex-direction: row;
+    justify-content: center;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    padding: 8px;
+  }
+  .wedesain-shell .lg {
+    margin: 0 12px 0 0;
+  }
+  .wedesain-shell .rb.out {
+    margin: 0 0 0 12px;
+  }
+  .wedesain-shell .top {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 8px;
+    gap: 8px;
+  }
+  .wedesain-shell .tl {
+    width: 100%;
+    border: 0;
+    height: 52px;
+  }
+  .wedesain-shell .mid {
+    display: none;
+  }
+  .wedesain-shell .bd {
+    display: flex;
+    flex-direction: column;
+  }
+  .wedesain-shell .side {
+    margin: 12px;
+    max-height: 460px;
+  }
+  .wedesain-shell .cvw {
+    margin: 12px;
+    height: 76vh;
+  }
+  .wedesain-shell .usr {
+    display: none;
+  }
+  .wedesain-shell #wb-insp {
+    top: auto;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    width: auto;
+    max-height: 45%;
+  }
+  .wedesain-shell #wb-home .in {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wedesain-shell *,
+  .wedesain-shell *::before,
+  .wedesain-shell *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

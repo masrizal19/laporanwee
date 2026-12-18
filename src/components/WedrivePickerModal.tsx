@@ -6,6 +6,10 @@ import {
   WEDRIVE_INDEX_ORIGIN,
   WEDRIVE_INDEX_URL,
 } from '../utils/wedriveApi';
+import {
+  buildFotowePreviewUrl,
+  unwrapFotoweOriginalUrl,
+} from '../utils/fotoweApi';
 
 export const WEDRIVE_PICKER_URL = `${WEDRIVE_INDEX_URL}?pick=fotowe`;
 export const WEDRIVE_SELECTED_PHOTO_KEY = 'wedrive_selected_photo';
@@ -96,14 +100,17 @@ function extractWedrivePhotoPayload(rawData: unknown): WedriveSelectedPhoto | nu
     (data.data && typeof data.data === 'object' ? data.data : null) ??
     data;
 
-  const url = normalizeWedriveUrl(
-    candidate.file_url ??
+  const rawPrimaryUrl = normalizeWedriveUrl(
+    candidate.full_url ??
+      candidate.original_url ??
+      candidate.file_url ??
       candidate.photo_url ??
       candidate.image_url ??
       candidate.download_url ??
       candidate.url ??
       candidate.src ??
       candidate.path ??
+      data.full_url ??
       data.file_url ??
       data.photo_url ??
       data.image_url ??
@@ -112,17 +119,21 @@ function extractWedrivePhotoPayload(rawData: unknown): WedriveSelectedPhoto | nu
       data.src
   );
 
+  const url = unwrapFotoweOriginalUrl(rawPrimaryUrl) || rawPrimaryUrl;
   if (!url) return null;
 
-  const corsUrl = normalizeWedriveUrl(candidate.cors_url ?? data.cors_url) || url;
-  const thumbUrl =
+  const rawCorsUrl = normalizeWedriveUrl(candidate.cors_url ?? data.cors_url);
+  const corsUrl = (rawCorsUrl ? unwrapFotoweOriginalUrl(rawCorsUrl) || rawCorsUrl : '') || url;
+  const rawThumb =
     normalizeWedriveUrl(
-      candidate.thumb_url ??
+      candidate.preview_url ??
+        candidate.thumb_url ??
         candidate.thumbnail_url ??
-        candidate.preview_url ??
+        data.preview_url ??
         data.thumb_url ??
         data.thumbnail_url
     ) || url;
+  const thumbUrl = buildFotowePreviewUrl(url || rawThumb, 320, 62) || rawThumb;
 
   const title =
     String(
