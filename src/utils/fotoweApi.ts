@@ -1273,6 +1273,7 @@ export const fotoweApi = {
       try {
         const { json } = await fetchJsonWithFallback(
           [
+            `${FOTOWE_API_BASE}/save_project.php?${identityQuery}`,
             `${FOTOWE_API_BASE}/update.php?${identityQuery}`,
             `${FOTOWE_API_BASE}/projects/update.php?${identityQuery}`,
             `${FOTOWE_API_BASE}/create.php?${identityQuery}`,
@@ -1293,6 +1294,7 @@ export const fotoweApi = {
     try {
       const { json } = await fetchJsonWithFallback(
         [
+          `${FOTOWE_API_BASE}/save_project.php?${identityQuery}`,
           `${FOTOWE_API_BASE}/create.php?${identityQuery}`,
           `${FOTOWE_API_BASE}/projects/create.php?${identityQuery}`,
         ],
@@ -1303,7 +1305,7 @@ export const fotoweApi = {
         })
       );
 
-      // If backend create.php reports project already exists without upserting, apply changes via update.php
+      // If backend create.php reports project already exists without upserting, apply changes via save_project.php / update.php
       if (json?.data?.already_exists === true && (json?.data?.id || safeWireId)) {
         const targetId = pickValidProjectId(json.data.id, safeWireId);
         const updateBody = JSON.stringify({
@@ -1313,6 +1315,7 @@ export const fotoweApi = {
         });
         const updated = await fetchJsonWithFallback(
           [
+            `${FOTOWE_API_BASE}/save_project.php?${identityQuery}`,
             `${FOTOWE_API_BASE}/update.php?${identityQuery}`,
             `${FOTOWE_API_BASE}/projects/update.php?${identityQuery}`,
           ],
@@ -1327,7 +1330,7 @@ export const fotoweApi = {
 
       return normalizeProjectSummary(extractSavedRaw(json), json, userOverride);
     } catch (err: any) {
-      // If an existing server project save fails on create.php, retry via update.php
+      // If an existing server project save fails on primary route, retry via update.php
       if (isRemotePersisted && safeWireId && safeWireId !== 0) {
         const { json } = await fetchJsonWithFallback(
           [
@@ -1679,7 +1682,188 @@ export const fotoweApi = {
       })
     );
   },
+
+  async exportZip(params: {
+    projectName: string;
+    files: Array<{ filename: string; data_url: string }>;
+    userOverride?: Partial<FotoweCurrentUser> | null;
+  }): Promise<Blob> {
+    const user = getCurrentFotoweUser(params.userOverride);
+    const identityQuery = `email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
+    const endpoint = `${FOTOWE_API_BASE}/export_zip.php?${identityQuery}`;
+    const res = await fetchWithTimeout(
+      endpoint,
+      {
+        method: 'POST',
+        headers: authHeaders(
+          {
+            'Content-Type': 'application/json',
+            Accept: 'application/zip, application/octet-stream, application/json',
+          },
+          user.email
+        ),
+        body: JSON.stringify({
+          project_name: params.projectName,
+          name: params.projectName,
+          user_id: user.id || 0,
+          email: user.email || '',
+          files: params.files,
+        }),
+      },
+      120000
+    );
+
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (!res.ok || contentType.includes('application/json') || contentType.includes('text/')) {
+      const text = await res.text().catch(() => '');
+      let errMessage = `Server ZIP merespons HTTP ${res.status}.`;
+      try {
+        const parsed = text ? JSON.parse(text) : null;
+        if (parsed && (parsed.message || parsed.error)) {
+          errMessage = String(parsed.message || parsed.error);
+        }
+      } catch {
+        if (text && !text.trim().startsWith('<')) {
+          errMessage = text.slice(0, 180);
+        }
+      }
+      throw new Error(errMessage);
+    }
+
+    const blob = await res.blob();
+    if (!blob || blob.size === 0) {
+      throw new Error('File ZIP dari server kosong.');
+    }
+    return blob;
+  },
 };
+
+const OFFLINE_DRAFT_PREFIX = 'fotowe_offline_draft_';
+const MAX_OFFLINE_DRAFTS = 10;
+
+export function isOfflineOrNetworkError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return true;
+  }
+  const e = err as any;
+  if (typeof e?.status === 'number' && e.status >= 400 && e.status !== 408) {
+    return false;
+  }
+  const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  return (
+    e?.name === 'TimeoutError' ||
+    e?.name === 'TypeError' ||
+    /failed to fetch|load failed|network|timeout|offline|terhubung|koneksi/i.test(msg)
+  );
+}
+
+export function saveOfflineProjectDraft(
+  scopeIdentity: string | number,
+  projectId: string | number,
+  data: Record<string, any>
+): boolean {
+  try {
+    const scopeSlug = String(scopeIdentity || 'anon')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '_');
+    const cleanId = String(projectId || '').trim();
+    if (!cleanId || cleanId === '0') return false;
+    const key = `${OFFLINE_DRAFT_PREFIX}${scopeSlug}__${cleanId}`;
+    // Strip heavy base64 thumbnail if remote photo URLs exist so offline cache stays ringan
+    const slimData = {
+      ...data,
+      thumbnail_url:
+        typeof data.thumbnail_url === 'string' &&
+        data.thumbnail_url.startsWith('data:') &&
+        data.thumbnail_url.length > 24000
+          ? null
+          : data.thumbnail_url ?? null,
+      saved_locally_at: Date.now(),
+    };
+    const serialized = JSON.stringify(slimData);
+    if (serialized.length > 350000) {
+      return false;
+    }
+
+    // Enforce bounded offline draft count
+    const existingKeys: Array<{ key: string; ts: number }> = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(OFFLINE_DRAFT_PREFIX) && k !== key) {
+        let ts = 0;
+        try {
+          const parsed = JSON.parse(localStorage.getItem(k) || '{}');
+          ts = Number(parsed?.saved_locally_at || 0);
+        } catch {}
+        existingKeys.push({ key: k, ts });
+      }
+    }
+    if (existingKeys.length >= MAX_OFFLINE_DRAFTS) {
+      existingKeys.sort((a, b) => a.ts - b.ts);
+      const removeCount = existingKeys.length - MAX_OFFLINE_DRAFTS + 1;
+      for (let i = 0; i < removeCount; i++) {
+        localStorage.removeItem(existingKeys[i].key);
+      }
+    }
+
+    localStorage.setItem(key, serialized);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearOfflineProjectDraft(
+  scopeIdentity: string | number,
+  projectId: string | number
+): void {
+  try {
+    const scopeSlug = String(scopeIdentity || 'anon')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '_');
+    const cleanId = String(projectId || '').trim();
+    if (!cleanId) return;
+    localStorage.removeItem(`${OFFLINE_DRAFT_PREFIX}${scopeSlug}__${cleanId}`);
+  } catch {}
+}
+
+export function listOfflineProjectDrafts(scopeIdentity: string | number): FotoweProjectSummary[] {
+  const out: FotoweProjectSummary[] = [];
+  try {
+    const scopeSlug = String(scopeIdentity || 'anon')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '_');
+    const prefix = `${OFFLINE_DRAFT_PREFIX}${scopeSlug}__`;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(prefix)) continue;
+      const raw = localStorage.getItem(k);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.id) {
+        out.push(normalizeProjectSummary({ ...parsed, saved: parsed.saved_locally_at || parsed.saved || Date.now() }));
+      }
+    }
+  } catch {}
+  return out;
+}
+
+export function getOfflineProjectDraft(
+  scopeIdentity: string | number,
+  projectId: string
+): FotoweProjectDetail | null {
+  try {
+    const scopeSlug = String(scopeIdentity || 'anon')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '_');
+    const raw = localStorage.getItem(`${OFFLINE_DRAFT_PREFIX}${scopeSlug}__${projectId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed ? normalizeProjectDetail(parsed) : null;
+  } catch {
+    return null;
+  }
+}
 
 // Bounded LRU in-memory Blob caches to prevent memory bloat on multi-hundred-photo projects
 class BoundedBlobCache {
@@ -1870,6 +2054,12 @@ export async function pruneFotoweLocalCaches(): Promise<void> {
       if (!k) continue;
       if (k.startsWith('fotowe_') && k !== 'fotowe_last_project_') {
         const v = localStorage.getItem(k) || '';
+        if (k.startsWith(OFFLINE_DRAFT_PREFIX)) {
+          if (v.length > 350000) {
+            localStorage.removeItem(k);
+          }
+          continue;
+        }
         if (v.length > 150000 || v.includes('data:image/')) {
           localStorage.removeItem(k);
         }

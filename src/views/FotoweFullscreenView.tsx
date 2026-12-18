@@ -14,6 +14,11 @@ import {
   normalizeColorModeValue,
   getCurrentFotoweUser,
   resolveProjectAccess,
+  isOfflineOrNetworkError,
+  saveOfflineProjectDraft,
+  clearOfflineProjectDraft,
+  listOfflineProjectDrafts,
+  getOfflineProjectDraft,
   FotoweArtboardPayload,
   FotoweColorMode,
   FotowePermissionEntry,
@@ -334,7 +339,9 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     let isLoadingList = true;
     let listError = '';
     let savedSig: string | null = null;
+    let localSavedSig: string | null = null;
     let hasUnsavedChanges = false;
+    let isExporting = false;
     let busy = '';
     let thT = 0;
     let hsz = 1;
@@ -497,6 +504,47 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       if (svBtn) {
         svBtn.textContent = loading ? 'Menyimpan…' : 'Save Project';
         svBtn.disabled = loading || !canModify();
+      }
+    }
+    function setExportButtonsBusy(
+      busyAction: { target: 'dl' | 'dla' | 'pr'; text: string } | null
+    ) {
+      isExporting = Boolean(busyAction);
+      if (disposed) return;
+      const dlBtn = $('dl') as HTMLButtonElement | null;
+      const dlaBtn = $('dla') as HTMLButtonElement | null;
+      const prBtn = $('pr') as HTMLButtonElement | null;
+      if (busyAction) {
+        if (dlBtn) {
+          dlBtn.disabled = true;
+          dlBtn.textContent = busyAction.target === 'dl' ? busyAction.text : 'Download PNG';
+        }
+        if (dlaBtn) {
+          dlaBtn.disabled = true;
+          dlaBtn.textContent = busyAction.target === 'dla' ? busyAction.text : 'Export All (ZIP)';
+        }
+        if (prBtn) {
+          prBtn.disabled = true;
+          prBtn.textContent = busyAction.target === 'pr' ? busyAction.text : 'Print';
+        }
+        return;
+      }
+
+      if (dlBtn) dlBtn.textContent = 'Download PNG';
+      if (dlaBtn) dlaBtn.textContent = 'Export All (ZIP)';
+      if (prBtn) prBtn.textContent = 'Print';
+
+      if (proj && ab) {
+        const L = cur();
+        const hasAnyFilledOnAb = filled(L) > 0;
+        const hasAnyFilledInProj = proj.artboards.some((b) => b.slots.some((x) => !!(x && x.img)));
+        if (dlBtn) dlBtn.disabled = !hasAnyFilledOnAb;
+        if (prBtn) prBtn.disabled = !hasAnyFilledOnAb;
+        if (dlaBtn) dlaBtn.disabled = !hasAnyFilledInProj;
+      } else {
+        if (dlBtn) dlBtn.disabled = true;
+        if (prBtn) prBtn.disabled = true;
+        if (dlaBtn) dlaBtn.disabled = true;
       }
     }
     function updateSaveAllButton() {
@@ -826,11 +874,10 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
       status();
       const disOut = f === 0;
-      ($('dl') as HTMLButtonElement).disabled = disOut;
-      ($('pr') as HTMLButtonElement).disabled = disOut;
-      ($('dla') as HTMLButtonElement).disabled = !proj.artboards.some((b) =>
-        b.slots.some((x) => !!(x && x.img))
-      );
+      ($('dl') as HTMLButtonElement).disabled = isExporting || disOut;
+      ($('pr') as HTMLButtonElement).disabled = isExporting || disOut;
+      ($('dla') as HTMLButtonElement).disabled =
+        isExporting || !proj.artboards.some((b) => b.slots.some((x) => !!(x && x.img)));
       const ct = `${('0' + f).slice(-2)} / ${('0' + L.n).slice(-2)}`;
       const cntEl = $('cnt');
       if (cntEl.textContent !== ct) {
@@ -1298,8 +1345,14 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       const origCorsUrl = unwrapFotoweOriginalUrl(s.corsUrl);
       const hasRemoteRef = Boolean(origFullUrl || origCorsUrl || s.photoId);
 
-      // 2. Jika gambar sudah full-res di memori (bukan preview 320px), gunakan langsung
-      if (!s.isPreviewImg && s.img && s.img.naturalWidth > 0 && !/\/preview_cache\.php/i.test(s.img.src || '')) {
+      // 2. Jika gambar sudah full-res di memori DAN aman CORS (blob:/data:/anonymous), gunakan langsung
+      const curSrc = s.img?.src || '';
+      const isSafeImg = Boolean(
+        s.img &&
+          s.img.naturalWidth > 0 &&
+          (!/^https?:/i.test(curSrc) || s.img.crossOrigin === 'anonymous')
+      );
+      if (!s.isPreviewImg && isSafeImg && !/\/preview_cache\.php/i.test(curSrc)) {
         return Promise.resolve(s.img);
       }
 
@@ -1315,7 +1368,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       let pending = dedup.get(cacheKey);
       if (!pending) {
         pending = (async () => {
-          // Wajib ambil file asli/full_url (TIDAK pernah menggunakan preview_cache.php w=320&q=62)
+          // Prioritas 1: Fetch blob full-res via helper CORS-safe agar canvas tidak tainted saat PNG/ZIP export
           const fullBlob = await fetchPhotoBlobCorsSafe({
             corsUrl: origCorsUrl,
             photoUrl: origFullUrl,
@@ -1337,13 +1390,30 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             )
           );
 
+          // Prioritas 2: Load langsung dengan crossOrigin="anonymous"
           for (const candidateUrl of candidates) {
             const corsImg = await loadImageFromRemoteUrl(candidateUrl, 'anonymous');
             if (corsImg && corsImg.naturalWidth > 0) return corsImg;
           }
+
+          // Prioritas 3: Jika host asal tidak mengirim header CORS, proksi high-res lewat preview_cache CORS endpoint
           for (const candidateUrl of candidates) {
-            const plainImg = await loadImageFromRemoteUrl(candidateUrl, null);
-            if (plainImg && plainImg.naturalWidth > 0) return plainImg;
+            const highResCorsProxy = buildFotowePreviewUrl(candidateUrl, 2400, 95);
+            if (highResCorsProxy) {
+              const proxyBlob = await fetchPhotoPreviewBlobCorsSafe({
+                previewUrl: highResCorsProxy,
+                photoUrl: candidateUrl,
+                photoId: s.photoId,
+                width: 2400,
+                quality: 95,
+              });
+              if (proxyBlob) {
+                const decodedProxy = await loadImageFromTempObjectUrl(proxyBlob, tempObjectUrls);
+                if (decodedProxy) return decodedProxy;
+              }
+              const proxyImg = await loadImageFromRemoteUrl(highResCorsProxy, 'anonymous');
+              if (proxyImg && proxyImg.naturalWidth > 0) return proxyImg;
+            }
           }
 
           return s.img || null;
@@ -1428,26 +1498,42 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         }
         const ppm = Math.round(proj!.dpi / 0.0254);
         return await new Promise<Uint8Array>((res, rej) => {
-          o.toBlob(async (bl) => {
-            if (!bl) return rej(new Error('blob'));
-            const u = new Uint8Array(await bl.arrayBuffer());
-            const c = new Uint8Array(13);
-            const v = new DataView(c.buffer);
-            c.set([112, 72, 89, 115], 0);
-            v.setUint32(4, ppm);
-            v.setUint32(8, ppm);
-            c[12] = 1;
-            const ck = new Uint8Array(21);
-            const dv = new DataView(ck.buffer);
-            dv.setUint32(0, 9);
-            ck.set(c, 4);
-            dv.setUint32(17, crc(c));
-            const full = new Uint8Array(u.length + 21);
-            full.set(u.subarray(0, 33), 0);
-            full.set(ck, 33);
-            full.set(u.subarray(33), 54);
-            res(full);
-          }, 'image/png');
+          try {
+            o.toBlob(async (bl) => {
+              if (!bl) return rej(new Error('blob'));
+              try {
+                const u = new Uint8Array(await bl.arrayBuffer());
+                if (u.length < 33) {
+                  res(u);
+                  return;
+                }
+                const c = new Uint8Array(13);
+                const v = new DataView(c.buffer);
+                c.set([112, 72, 89, 115], 0);
+                v.setUint32(4, ppm);
+                v.setUint32(8, ppm);
+                c[12] = 1;
+                const ck = new Uint8Array(21);
+                const dv = new DataView(ck.buffer);
+                dv.setUint32(0, 9);
+                ck.set(c, 4);
+                dv.setUint32(17, crc(c));
+                const full = new Uint8Array(u.length + 21);
+                full.set(u.subarray(0, 33), 0);
+                full.set(ck, 33);
+                full.set(u.subarray(33), 54);
+                res(full);
+              } catch (convErr) {
+                rej(convErr);
+              }
+            }, 'image/png');
+          } catch (blobErr: any) {
+            rej(
+              blobErr && /taint|security/i.test(String(blobErr.message || blobErr.name || ''))
+                ? new Error('cors_tainted')
+                : blobErr
+            );
+          }
         });
       } finally {
         cleanup();
@@ -1469,8 +1555,10 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       return `${slug(proj!.name)}-${slug(a.name)}-${a.t}-${proj!.dpi}dpi.png`;
     }
 
-    function saveFile(name: string, data: Uint8Array, mime: string) {
-      const url = URL.createObjectURL(new Blob([data.buffer as ArrayBuffer], { type: mime }));
+    function saveFile(name: string, data: Uint8Array | Blob, mime: string) {
+      const blob =
+        data instanceof Blob ? data : new Blob([data.buffer as ArrayBuffer], { type: mime });
+      const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       a.download = name;
@@ -1480,101 +1568,82 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       window.setTimeout(() => URL.revokeObjectURL(url), 5000);
     }
 
-    function zip(fs: Array<{ name: string; data: Uint8Array }>): Uint8Array {
-      const ch: Uint8Array[] = [];
-      const cen: Uint8Array[] = [];
-      let off = 0;
-      const d = new Date();
-      const dt = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
-      const dd = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
-      const enc = new TextEncoder();
-
-      fs.forEach((f) => {
-        const nm = enc.encode(f.name);
-        const c = crc(f.data);
-        const n = f.data.length;
-        const h = new Uint8Array(30 + nm.length);
-        const v = new DataView(h.buffer);
-        v.setUint32(0, 0x04034b50, true);
-        v.setUint16(4, 20, true);
-        v.setUint16(6, 0x0800, true);
-        v.setUint16(10, dt, true);
-        v.setUint16(12, dd, true);
-        v.setUint32(14, c, true);
-        v.setUint32(18, n, true);
-        v.setUint32(22, n, true);
-        v.setUint16(26, nm.length, true);
-        h.set(nm, 30);
-        ch.push(h, f.data);
-
-        const e = new Uint8Array(46 + nm.length);
-        const w = new DataView(e.buffer);
-        w.setUint32(0, 0x02014b50, true);
-        w.setUint16(4, 20, true);
-        w.setUint16(6, 20, true);
-        w.setUint16(8, 0x0800, true);
-        w.setUint16(12, dt, true);
-        w.setUint16(14, dd, true);
-        w.setUint32(16, c, true);
-        w.setUint32(20, n, true);
-        w.setUint32(24, n, true);
-        w.setUint16(28, nm.length, true);
-        w.setUint32(42, off, true);
-        e.set(nm, 46);
-        cen.push(e);
-        off += h.length + n;
+    function uint8ArrayToDataUrl(bytes: Uint8Array, mime = 'image/png'): Promise<string> {
+      return new Promise((resolve, reject) => {
+        const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mime });
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === 'string') resolve(reader.result);
+          else reject(new Error('Gagal mengonversi PNG ke data_url.'));
+        };
+        reader.onerror = () => reject(reader.error || new Error('Gagal membaca hasil PNG.'));
+        reader.readAsDataURL(blob);
       });
-
-      const cs = cen.reduce((a, b) => a + b.length, 0);
-      const end = new Uint8Array(22);
-      const x = new DataView(end.buffer);
-      x.setUint32(0, 0x06054b50, true);
-      x.setUint16(8, fs.length, true);
-      x.setUint16(10, fs.length, true);
-      x.setUint32(12, cs, true);
-      x.setUint32(16, off, true);
-      const all = ch.concat(cen, [end]);
-      const o = new Uint8Array(all.reduce((a, b) => a + b.length, 0));
-      let p = 0;
-      all.forEach((a) => {
-        o.set(a, p);
-        p += a.length;
-      });
-      return o;
     }
 
     async function doExport(all: boolean) {
-      if (!proj || !ab) return;
+      if (!proj || !ab || isExporting) return;
       syncAb();
+      setExportButtonsBusy({
+        target: all ? 'dla' : 'dl',
+        text: all ? 'Menyiapkan ZIP…' : 'Menyiapkan PNG…',
+      });
       try {
         if (!all) {
           toast('Menyiapkan PNG resolusi penuh…');
           const d = await rend(ab);
+          if (disposed) return;
           saveFile(fname(ab), d, 'image/png');
           toast('PNG berhasil diekspor.');
         } else {
-          const fs: Array<{ name: string; data: Uint8Array }> = [];
+          const files: Array<{ filename: string; data_url: string }> = [];
           const used: Record<string, number> = {};
           const bs = proj.artboards;
           for (let i = 0; i < bs.length; i++) {
-            toast(`Mengekspor resolusi penuh ${i + 1} / ${bs.length}…`);
+            if (disposed) return;
+            setExportButtonsBusy({
+              target: 'dla',
+              text: `Render ${i + 1}/${bs.length}…`,
+            });
+            toast(`Merender artboard ${i + 1} / ${bs.length} secara berurutan…`);
             let n = fname(bs[i]);
             used[n] = (used[n] || 0) + 1;
             if (used[n] > 1) n = n.replace(/\.png$/, `-${used[n]}.png`);
-            fs.push({ name: n, data: await rend(bs[i]) });
+            const pngBytes = await rend(bs[i]);
+            const dataUrl = await uint8ArrayToDataUrl(pngBytes, 'image/png');
+            files.push({ filename: n, data_url: dataUrl });
             await new Promise((r) => safeSetTimeout(() => r(undefined), 0));
           }
-          saveFile(`${slug(proj.name)}-semua-artboard.zip`, zip(fs), 'application/zip');
+
+          if (disposed) return;
+          setExportButtonsBusy({
+            target: 'dla',
+            text: 'Membuat ZIP…',
+          });
+          toast('Mengemas file ZIP di server…');
+          const zipBlob = await fotoweApi.exportZip({
+            projectName: proj.name,
+            files,
+            userOverride: resolveCurrentUser(),
+          });
+          if (disposed) return;
+          saveFile(`${slug(proj.name)}.zip`, zipBlob, 'application/zip');
           clearFotoweBlobCaches({ fullResOnly: true });
-          toast(`ZIP berisi ${fs.length} artboard berhasil diekspor.`);
+          toast(`ZIP berisi ${files.length} artboard berhasil diunduh.`);
         }
       } catch (e: any) {
-        toast(
-          e && e.message === 'big'
-            ? 'Resolusi terlalu tinggi untuk ukuran kertas ini.'
-            : 'Export gagal.',
-          'err'
-        );
+        if (!disposed) {
+          toast(
+            e && e.message === 'big'
+              ? 'Resolusi terlalu tinggi untuk ukuran kertas ini.'
+              : e && e.message === 'cors_tainted'
+              ? 'Gambar lintas domain tidak mengizinkan export langsung. Coba segarkan foto.'
+              : formatFotoweError(e, 'Export gagal. Silakan coba lagi.'),
+            'err'
+          );
+        }
+      } finally {
+        setExportButtonsBusy(null);
       }
     }
 
@@ -1583,15 +1652,21 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
     /* ---- Native Print Sheet (No Iframe) ---- */
     $('pr').onclick = async () => {
-      if (!proj || !ab) return;
+      if (!proj || !ab || isExporting) return;
       toast('Menyiapkan cetak…');
       syncAb();
+      setExportButtonsBusy({ target: 'pr', text: 'Menyiapkan…' });
       let d: Uint8Array;
       try {
         d = await rend(ab);
-      } catch {
-        toast('Export gagal.', 'err');
+      } catch (e: any) {
+        if (!disposed) {
+          toast(formatFotoweError(e, 'Gagal menyiapkan halaman cetak.'), 'err');
+        }
+        setExportButtonsBusy(null);
         return;
+      } finally {
+        setExportButtonsBusy(null);
       }
       if (disposed) return;
 
@@ -1614,7 +1689,12 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       document.body.appendChild(portal);
       document.body.classList.add('fotowe-printing');
 
+      let printFallbackTimer = 0;
       const cleanupPrint = () => {
+        if (printFallbackTimer) {
+          window.clearTimeout(printFallbackTimer);
+          printFallbackTimer = 0;
+        }
         window.removeEventListener('afterprint', cleanupPrint);
         document.body.classList.remove('fotowe-printing');
         portal.remove();
@@ -1630,14 +1710,23 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           return;
         }
         window.addEventListener('afterprint', cleanupPrint, { once: true });
-        window.print();
+        printFallbackTimer = window.setTimeout(cleanupPrint, 60000);
+        try {
+          window.print();
+        } catch {
+          cleanupPrint();
+          toast('Dialog cetak dibatalkan.', 'err');
+        }
       };
 
       if (img.complete) {
         triggerPrint();
       } else {
         img.onload = triggerPrint;
-        img.onerror = cleanupPrint;
+        img.onerror = () => {
+          cleanupPrint();
+          toast('Gagal memuat gambar cetak.', 'err');
+        };
       }
     };
 
@@ -1971,9 +2060,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         el.textContent = 'Mode Baca Saja';
         return;
       }
-      const isClean = proj.isRemotePersisted && savedSig !== null && savedSig === sig();
-      hasUnsavedChanges = !isClean;
-      if (isClean) {
+      const curSig = sig();
+      const isRemoteClean = proj.isRemotePersisted && savedSig !== null && savedSig === curSig;
+      const isLocalClean = !isRemoteClean && localSavedSig !== null && localSavedSig === curSig;
+      hasUnsavedChanges = !(isRemoteClean || isLocalClean);
+      if (isRemoteClean) {
         dirtyProjects.delete(String(proj.id));
       } else {
         dirtyProjects.set(String(proj.id), proj);
@@ -1981,10 +2072,12 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       updateSaveAllButton();
       el.textContent =
         busy ||
-        (!proj.isRemotePersisted || savedSig === null
-          ? 'Belum tersimpan'
-          : !hasUnsavedChanges
+        (isRemoteClean
           ? 'Semua perubahan tersimpan'
+          : isLocalClean
+          ? 'Tersimpan lokal (offline)'
+          : !proj.isRemotePersisted && localSavedSig === null
+          ? 'Belum tersimpan'
           : 'Ada perubahan belum disimpan');
     }
 
@@ -2380,6 +2473,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       const persistedId = String(
         resSummary.id || (targetProj.isRemotePersisted ? targetProj.id : prevLocalId)
       );
+      clearOfflineProjectDraft(scopeIdentityRef.current, prevLocalId);
+      clearOfflineProjectDraft(scopeIdentityRef.current, persistedId);
       if (persistedId && persistedId !== prevLocalId) {
         plist = plist.filter((item) => String(item.id) !== String(prevLocalId));
         dirtyProjects.delete(prevLocalId);
@@ -2415,6 +2510,34 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       upsertSummary(mergedSummary);
     }
 
+    function buildOfflineSnapshot(targetProj: ProjectData): Record<string, any> {
+      const artboardsPayload = serializeArtboards(targetProj);
+      const activeAb = targetProj.artboards[targetProj.active] || targetProj.artboards[0];
+      const paperSize = activeAb?.t || '4R';
+      const colorMode: FotoweColorMode = targetProj.colorMode === 'grayscale' ? 'grayscale' : 'rgb';
+      const cu = resolveCurrentUser();
+      return {
+        id: targetProj.id,
+        name: targetProj.name,
+        dpi: targetProj.dpi,
+        colorMode,
+        color_mode: colorMode,
+        paperSize,
+        paper_size: paperSize,
+        active: targetProj.active,
+        visibility: targetProj.visibility,
+        shared_editors: targetProj.sharedEditors || [],
+        permissions: targetProj.permissions || [],
+        owner_user_id: targetProj.ownerUserId || cu.id || 0,
+        owner_email: targetProj.ownerEmail || cu.email || '',
+        owner_name: targetProj.ownerName || cu.full_name || cu.name || 'Anda',
+        isRemotePersisted: targetProj.isRemotePersisted,
+        thumbnail_url: targetProj.thumbnailUrl || null,
+        artboards: artboardsPayload,
+        saved: Date.now(),
+      };
+    }
+
     function saveProject(manual: boolean, opts?: { suppressToast?: boolean }): Promise<boolean> {
       if (!proj || !canModify()) return Promise.resolve(false);
 
@@ -2447,6 +2570,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               busy = '';
               if (sig() === postUploadSig) {
                 savedSig = postUploadSig;
+                localSavedSig = null;
                 hasUnsavedChanges = false;
               }
               setSaveBarLoading(false);
@@ -2457,6 +2581,33 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             }
           } catch (err: any) {
             lastSucceeded = false;
+            if (isOfflineOrNetworkError(err)) {
+              const offlineSnapshot = buildOfflineSnapshot(targetProj);
+              const savedLocally = saveOfflineProjectDraft(
+                scopeIdentityRef.current,
+                targetProj.id,
+                offlineSnapshot
+              );
+              if (savedLocally) {
+                const offlineSummary = buildSummaryFromProj(
+                  targetProj,
+                  offlineSnapshot.saved || Date.now()
+                );
+                upsertSummary(offlineSummary);
+                if (!disposed && proj && proj === targetProj) {
+                  busy = '';
+                  localSavedSig = sig();
+                  hasUnsavedChanges = false;
+                  setSaveBarLoading(false);
+                  status();
+                  if (manual && !opts?.suppressToast && !trailingSaveRequested) {
+                    toast('Offline: project disimpan sementara di penyimpanan lokal.');
+                  }
+                }
+                continue;
+              }
+            }
+
             const errMsg = formatFotoweError(
               err,
               'Gagal menyimpan project ke server. Periksa koneksi Anda lalu coba lagi.'
@@ -2861,26 +3012,71 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       };
     }
 
+    function mergeWithOfflineDrafts(baseList: FotoweProjectSummary[]): FotoweProjectSummary[] {
+      const drafts = listOfflineProjectDrafts(scopeIdentityRef.current);
+      if (!drafts.length) return baseList;
+      const merged = new Map<string, FotoweProjectSummary>();
+      baseList.forEach((item) => {
+        if (item && item.id) merged.set(String(item.id), item);
+      });
+      drafts.forEach((draft) => {
+        const key = String(draft.id);
+        const existing = merged.get(key);
+        if (!existing || draft.saved > existing.saved) {
+          merged.set(key, draft);
+        }
+      });
+      return Array.from(merged.values()).sort((a, b) => b.saved - a.saved);
+    }
+
     async function openProject(id: string): Promise<void> {
       if (activeSavePromise) {
         await activeSavePromise.catch(() => {});
       }
 
       setHomeBarLoading(true);
-      toast('Membuka project dari server…');
+      toast('Membuka project…');
       try {
-        const detail = await fotoweApi.getProjectDetail(id, resolveCurrentUser());
-        if (disposed) return;
+        let detail: FotoweProjectDetail | null = null;
+        let openedFromOffline = false;
+
+        if (String(id).startsWith('ftw_')) {
+          const localOnlyDraft = getOfflineProjectDraft(scopeIdentityRef.current, id);
+          if (localOnlyDraft) {
+            detail = localOnlyDraft;
+            openedFromOffline = true;
+          }
+        }
+
+        if (!detail) {
+          try {
+            detail = await fotoweApi.getProjectDetail(id, resolveCurrentUser());
+          } catch (err: any) {
+            if (isOfflineOrNetworkError(err)) {
+              const fallbackDraft = getOfflineProjectDraft(scopeIdentityRef.current, id);
+              if (fallbackDraft) {
+                detail = fallbackDraft;
+                openedFromOffline = true;
+              } else {
+                throw err;
+              }
+            } else {
+              throw err;
+            }
+          }
+        }
+
+        if (disposed || !detail) return;
         const { project: hydrated, missingCount } = await hydrateServerDetail(detail);
         if (disposed) return;
 
         const dbProjectId = String(hydrated.id || id);
         hydrated.id = dbProjectId;
-        hydrated.isRemotePersisted = true;
+        hydrated.isRemotePersisted = !openedFromOffline && !dbProjectId.startsWith('ftw_');
 
         ab = null;
         proj = hydrated;
-        activeProjectId = normalizeWireProjectId(dbProjectId);
+        activeProjectId = hydrated.isRemotePersisted ? normalizeWireProjectId(dbProjectId) : 0;
         persistLastActiveProjectId(dbProjectId);
         useAb(0);
 
@@ -2894,12 +3090,20 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         frame();
 
         // Set baseline savedSig AFTER initial setup/clamp/frame so status immediately reads saved
-        savedSig = sig();
+        if (openedFromOffline) {
+          savedSig = null;
+          localSavedSig = sig();
+        } else {
+          savedSig = sig();
+          localSavedSig = null;
+        }
         hasUnsavedChanges = false;
         status();
         kick();
 
-        if (missingCount > 0) {
+        if (openedFromOffline) {
+          toast('Project dibuka dari penyimpanan lokal (offline).');
+        } else if (missingCount > 0) {
           toast(`${missingCount} foto pada project ini tidak dapat dimuat dari server.`, 'err');
         } else if (!canModify()) {
           toast('Mode baca saja: Anda dapat melihat, export PNG/ZIP, dan mencetak project ini.');
@@ -2930,12 +3134,15 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       try {
         const list = await fotoweApi.listProjects(resolveCurrentUser());
         if (disposed) return;
-        plist = list;
+        plist = mergeWithOfflineDrafts(list);
         isLoadingList = false;
         listError = '';
       } catch (err: any) {
         if (disposed) return;
         isLoadingList = false;
+        if (isOfflineOrNetworkError(err)) {
+          plist = mergeWithOfflineDrafts(plist);
+        }
         listError = formatFotoweError(
           err,
           'Tidak dapat terhubung ke server FOTOWE. Periksa koneksi internet Anda lalu coba lagi.'
@@ -3168,17 +3375,35 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               sub: `“${r.name}” beserta semua artboard dan fotonya akan dihapus permanen dari server workspace.`,
               okLabel: 'Hapus',
               ok: () => {
+                if (String(r.id).startsWith('ftw_')) {
+                  clearOfflineProjectDraft(scopeIdentityRef.current, r.id);
+                  dirtyProjects.delete(String(r.id));
+                  plist = plist.filter((x) => String(x.id) !== String(r.id));
+                  if (proj && String(proj.id) === String(r.id)) {
+                    proj = null;
+                    activeProjectId = 0;
+                    ab = null;
+                    savedSig = null;
+                    localSavedSig = null;
+                  }
+                  renderProjects();
+                  toast('Project lokal berhasil dihapus.');
+                  return;
+                }
                 setHomeBarLoading(true);
                 fotoweApi
                   .deleteProject(r.id)
                   .then(() => {
                     if (disposed) return;
+                    clearOfflineProjectDraft(scopeIdentityRef.current, r.id);
+                    dirtyProjects.delete(String(r.id));
                     plist = plist.filter((x) => String(x.id) !== String(r.id));
                     if (proj && String(proj.id) === String(r.id)) {
                       proj = null;
                       activeProjectId = 0;
                       ab = null;
                       savedSig = null;
+                      localSavedSig = null;
                     }
                     renderProjects();
                     toast('Project berhasil dihapus dari semua perangkat.');
@@ -3384,6 +3609,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           dirtyProjects.set(String(proj.id), proj);
           useAb(0);
           savedSig = null;
+          localSavedSig = null;
           if (window.location.hash.slice(1) === 'editor') route();
           else window.location.hash = 'editor';
         },

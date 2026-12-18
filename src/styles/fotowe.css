@@ -1114,18 +1114,97 @@
 }
 
 @media print {
-  body.fotowe-printing #root {
+  html,
+  body {
+    margin: 0 !important;
+    padding: 0 !important;
+    width: auto !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+
+  body.fotowe-printing #root,
+  body.fotowe-printing .fotowe-fullscreen-shell,
+  body.fotowe-printing header,
+  body.fotowe-printing nav,
+  body.fotowe-printing aside,
+  body.fotowe-printing footer,
+  body.fotowe-printing #toasts,
+  body.fotowe-printing #boot {
     display: none !important;
   }
+
   body.fotowe-printing #fotowe-print-portal {
     display: block !important;
     position: static !important;
+    width: auto !important;
+    height: auto !important;
     margin: 0 !important;
     padding: 0 !important;
     background: #fff !important;
   }
+
   body.fotowe-printing #fotowe-print-portal img {
     display: block !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
     page-break-inside: avoid;
+    break-inside: avoid;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* Fallback saat pengguna menekan Ctrl+P langsung di editor tanpa portal */
+  body:not(.fotowe-printing) .fotowe-fullscreen-shell {
+    position: static !important;
+    inset: auto !important;
+    width: auto !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+
+  body:not(.fotowe-printing) .fotowe-fullscreen-shell header,
+  body:not(.fotowe-printing) .fotowe-fullscreen-shell .back-laporanwe,
+  body:not(.fotowe-printing) .fotowe-fullscreen-shell .side,
+  body:not(.fotowe-printing) .fotowe-fullscreen-shell .strip,
+  body:not(.fotowe-printing) .fotowe-fullscreen-shell footer,
+  body:not(.fotowe-printing) .fotowe-fullscreen-shell #home,
+  body:not(.fotowe-printing) .fotowe-fullscreen-shell #toasts,
+  body:not(.fotowe-printing) .fotowe-fullscreen-shell #boot,
+  body:not(.fotowe-printing) .fotowe-fullscreen-shell .mo {
+    display: none !important;
+  }
+
+  body:not(.fotowe-printing) .fotowe-fullscreen-shell .app,
+  body:not(.fotowe-printing) .fotowe-fullscreen-shell #editor,
+  body:not(.fotowe-printing) .fotowe-fullscreen-shell .ed,
+  body:not(.fotowe-printing) .fotowe-fullscreen-shell .main,
+  body:not(.fotowe-printing) .fotowe-fullscreen-shell .stage {
+    display: block !important;
+    position: static !important;
+    width: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+
+  body:not(.fotowe-printing) .fotowe-fullscreen-shell .paper {
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 auto !important;
+    box-shadow: none !important;
+    background: #fff !important;
+  }
+
+  body:not(.fotowe-printing) .fotowe-fullscreen-shell .paper canvas {
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
   }
 }
