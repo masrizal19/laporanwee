@@ -40,6 +40,7 @@ export interface FotoweCanvasJsonPayload {
   shared_editors?: Array<string | number>;
   permissions?: FotowePermissionEntry[];
   artboards: FotoweArtboardPayload[];
+  images?: FotoweProjectImageEntry[];
 }
 
 export interface FotowePermissionEntry {
@@ -77,8 +78,21 @@ export function getCurrentFotoweUser(override?: Partial<FotoweCurrentUser> | nul
   };
 }
 
+export interface FotoweProjectImageEntry {
+  im?: number;
+  source_type: 'device' | 'wedrive';
+  wedrive_file_id?: string | number | null;
+  photo_id?: number | null;
+  url?: string | null;
+  path?: string | null;
+  name?: string;
+  file_size?: number;
+  data_url?: string | null;
+}
+
 export interface FotoweSlotPayload {
   slot_index: number;
+  source_type?: 'device' | 'wedrive';
   photo_id?: number | null;
   photo_url?: string | null;
   photoUrl?: string | null;
@@ -89,6 +103,7 @@ export interface FotoweSlotPayload {
   src?: string | null;
   cors_url?: string | null;
   thumb_url?: string | null;
+  data_url?: string | null;
   wedrive_file_id?: string | number | null;
   path?: string | null;
   im?: number;
@@ -582,8 +597,9 @@ function countFilledSlotsInArtboards(artboardsArr: any[]): { count: number; hasS
         const url = extractSlotUrl(sl);
         const hasPhotoId = sl.photo_id != null && Number(sl.photo_id) > 0;
         const hasIm = typeof sl.im === 'number' && sl.im >= 0;
+        const hasWedriveId = Boolean(sl.wedrive_file_id);
         const isMarkedFilled = sl.status === 'filled';
-        const hasFilledImg = Boolean(url || hasPhotoId || hasIm || isMarkedFilled);
+        const hasFilledImg = Boolean(url || hasPhotoId || hasIm || hasWedriveId || sl.data_url || isMarkedFilled);
         if (hasFilledImg && sl.status !== 'empty') {
           count++;
         }
@@ -921,8 +937,17 @@ function normalizeArtboardsPayload(
         const rawOy = q?.oy ?? q?.offset_y ?? q?.offsetY;
         const oyVal = typeof rawOy === 'number' ? rawOy : Number(rawOy ?? 0) || 0;
 
+        const resolvedSourceType: 'device' | 'wedrive' =
+          q?.source_type === 'wedrive' ||
+          matchedAsset?.source_type === 'wedrive' ||
+          imgEntry?.source_type === 'wedrive' ||
+          Boolean(q?.wedrive_file_id ?? matchedAsset?.wedrive_file_id)
+            ? 'wedrive'
+            : 'device';
+
         return {
           slot_index: typeof q?.slot_index === 'number' ? q.slot_index : Number(q?.slot_index ?? slotIdx),
+          source_type: resolvedSourceType,
           photo_id: resolvedPhotoId,
           photo_url: resolvedUrl,
           photoUrl: resolvedUrl,
@@ -1329,6 +1354,8 @@ export interface FotoweSaveProjectPayload {
   thumbnail_data?: string | null;
   thumbnail_url?: string | null;
   artboards: FotoweArtboardPayload[];
+  images?: FotoweProjectImageEntry[];
+  photo_count?: number;
   permissions?: FotowePermissionEntry[];
   isRemotePersisted?: boolean;
   isOwner?: boolean;
@@ -1629,7 +1656,11 @@ export const fotoweApi = {
     if (fullArtboards.length === 0) {
       throw new Error('Artboard kosong tidak dapat disimpan agar data project di server tetap aman.');
     }
-    const { count: computedPhotoCount } = countFilledSlotsInArtboards(fullArtboards);
+    const fullImages = Array.isArray(payload.images) ? payload.images : [];
+    const computedPhotoCount = Math.max(
+      countFilledSlotsInArtboards(fullArtboards).count,
+      Number(payload.photo_count || 0) || 0
+    );
     const safeWireId = isRemotePersisted ? pickValidProjectId(payload.id, payload.project_id) : 0;
     const parsedCanvas = parseJsonObject(payload.canvas_json);
     const paperSize = String(
@@ -1647,6 +1678,7 @@ export const fotoweApi = {
       colorMode: normalizedColorMode,
       color_mode: normalizedColorMode,
       artboards: fullArtboards,
+      images: fullImages,
     };
     const canvasJsonString = JSON.stringify(canvasJsonPayload);
 
@@ -1675,8 +1707,10 @@ export const fotoweApi = {
         artboard_count: fullArtboards.length,
         photo_count: computedPhotoCount,
         artboards: fullArtboards,
+        images: fullImages,
         data: {
           artboards: fullArtboards,
+          images: fullImages,
           paperSize,
           dpi: payload.dpi,
           colorMode: normalizedColorMode,
@@ -2165,6 +2199,7 @@ export const fotoweApi = {
     params: {
       projectId?: string | number | null;
       assets: Array<{
+        source_type?: 'device' | 'wedrive';
         wedrive_file_id?: string | number | null;
         url: string;
         path?: string | null;
