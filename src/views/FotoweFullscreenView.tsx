@@ -3,28 +3,13 @@ import { FolderOpen } from 'lucide-react';
 import {
   fotoweApi,
   fetchPhotoBlobCorsSafe,
-  fetchPhotoPreviewBlobCorsSafe,
-  buildFotowePreviewUrl,
-  unwrapFotoweOriginalUrl,
   rememberPhotoBlob,
-  clearFotoweBlobCaches,
-  pruneFotoweLocalCaches,
   formatFotoweError,
   migrateIndexedDbProjects,
   normalizeColorModeValue,
   getCurrentFotoweUser,
   resolveProjectAccess,
-  isOfflineOrNetworkError,
-  saveOfflineProjectDraft,
-  clearOfflineProjectDraft,
-  listOfflineProjectDrafts,
-  getOfflineProjectDraft,
-  saveProjectToIndexedDb,
-  listProjectsFromIndexedDb,
-  getProjectFromIndexedDb,
-  deleteProjectFromIndexedDb,
   FotoweArtboardPayload,
-  FotoweAssetEntry,
   FotoweColorMode,
   FotowePermissionEntry,
   FotoweProjectDetail,
@@ -35,7 +20,7 @@ import {
 } from '../utils/fotoweApi';
 import { WedrivePickerModal, WedriveSelectedPhoto } from '../components/WedrivePickerModal';
 import { syncWedriveSession } from '../utils/wedriveApi';
-import { buildApiUrl, getStoredUser, teamService } from '../utils/api';
+import { getStoredUser, teamService } from '../utils/api';
 import '../styles/fotowe.css';
 
 export interface FotoweFullscreenViewProps {
@@ -177,17 +162,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       status: string;
       blob: Blob | null;
       photoId?: number | null;
-      wedriveFileId?: string | number | null;
-      filePath?: string | null;
-      mirrorUrl?: string | null;
-      sourceUrl?: string | null;
-      fullUrl?: string | null;
       photoUrl?: string | null;
       imageUrl?: string | null;
       src?: string | null;
       corsUrl?: string | null;
       thumbUrl?: string | null;
-      isPreviewImg?: boolean;
       fileSize?: number;
       shown?: number;
       t0?: number;
@@ -227,9 +206,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       thumbnailUrl?: string | null;
       sharedEditors?: Array<string | number>;
       permissions: FotowePermissionEntry[];
-      assets?: FotoweAssetEntry[];
-      images?: FotoweAssetEntry[];
-      initialServerPhotoCount?: number;
       isRemotePersisted: boolean;
     }
 
@@ -263,17 +239,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         status: 'empty',
         blob: null,
         photoId: null,
-        wedriveFileId: null,
-        filePath: null,
-        mirrorUrl: null,
-        sourceUrl: null,
-        fullUrl: null,
         photoUrl: null,
         imageUrl: null,
         src: null,
         corsUrl: null,
         thumbUrl: null,
-        isPreviewImg: false,
         fileSize: 0,
       };
     }
@@ -355,9 +325,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     let isLoadingList = true;
     let listError = '';
     let savedSig: string | null = null;
-    let localSavedSig: string | null = null;
     let hasUnsavedChanges = false;
-    let isExporting = false;
     let busy = '';
     let thT = 0;
     let hsz = 1;
@@ -416,8 +384,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       return /^https?:\/\//i.test(url.trim());
     }
     function isEmptyUntitledProject(p: FotoweProjectSummary): boolean {
-      // Jangan pernah menyembunyikan project real yang tersimpan di server (all_data / list_light)
-      if (!String(p.id || '').startsWith('ftw_')) return false;
       const normName = (p.name || '').trim().toLowerCase();
       const isUntitled =
         !normName ||
@@ -425,138 +391,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         normName === 'untitled' ||
         normName === 'untitled project';
       return isUntitled && (p.photos || 0) <= 0;
-    }
-    function countFilledPhotosInProj(targetProj: ProjectData | null): number {
-      if (!targetProj || !Array.isArray(targetProj.artboards)) return 0;
-      let count = 0;
-      targetProj.artboards.forEach((b) => {
-        (b.slots || []).forEach((s) => {
-          if (
-            s &&
-            s.status !== 'empty' &&
-            (s.img ||
-              s.blob ||
-              s.mirrorUrl ||
-              s.fullUrl ||
-              s.photoUrl ||
-              s.imageUrl ||
-              s.src ||
-              s.sourceUrl ||
-              s.photoId ||
-              s.wedriveFileId ||
-              s.filePath)
-          ) {
-            count++;
-          }
-        });
-      });
-      return count;
-    }
-    function buildProjectImagesArray(
-      artboardsPayload: FotoweArtboardPayload[],
-      existingAssets: FotoweAssetEntry[] = []
-    ): FotoweAssetEntry[] {
-      const out: FotoweAssetEntry[] = [];
-      const seen = new Set<string>();
-      const pushAsset = (entry: FotoweAssetEntry) => {
-        const primaryUrl = entry.mirror_url || entry.full_url || entry.url || entry.source_url || null;
-        const key =
-          (entry.wedrive_file_id ? `wd:${entry.wedrive_file_id}` : '') ||
-          (entry.photo_id ? `pid:${entry.photo_id}` : '') ||
-          (primaryUrl ? `url:${primaryUrl}` : '') ||
-          (entry.path ? `path:${entry.path}` : '');
-        if (!key || seen.has(key)) return;
-        seen.add(key);
-        out.push(entry);
-      };
-      artboardsPayload.forEach((abItem) => {
-        (abItem.slots || []).forEach((slItem) => {
-          const urlVal =
-            slItem.mirror_url || slItem.full_url || slItem.photo_url || slItem.url || slItem.source_url || null;
-          if (!urlVal && !slItem.photo_id && !slItem.wedrive_file_id && !slItem.path) return;
-          if (slItem.status === 'empty' && !urlVal) return;
-          pushAsset({
-            photo_id: slItem.photo_id ?? null,
-            wedrive_file_id: slItem.wedrive_file_id ?? null,
-            artboard_id: abItem.id,
-            slot_index: slItem.slot_index,
-            mirror_url: slItem.mirror_url ?? null,
-            source_url: slItem.source_url || urlVal,
-            full_url: slItem.mirror_url || urlVal,
-            url: urlVal,
-            cors_url: slItem.mirror_url || slItem.cors_url || urlVal,
-            thumb_url: slItem.thumb_url || buildFotowePreviewUrl(urlVal, 320, 62),
-            path: slItem.path ?? null,
-            name: slItem.name || 'foto.jpg',
-            file_size: slItem.file_size || 0,
-          });
-        });
-      });
-      existingAssets.forEach(pushAsset);
-      return out;
-    }
-    function applySyncedBridgeAssets(
-      targetProj: ProjectData,
-      syncRes: { assets?: FotoweAssetEntry[]; images?: FotoweAssetEntry[]; photo_count?: number }
-    ) {
-      const wasClean = Boolean(
-        typeof sig === 'function' &&
-          proj === targetProj &&
-          savedSig !== null &&
-          savedSig === sig()
-      );
-      const mergedAssets = [
-        ...(Array.isArray(syncRes.assets) ? syncRes.assets : []),
-        ...(Array.isArray(syncRes.images) ? syncRes.images : []),
-      ];
-      if (mergedAssets.length > 0) {
-        targetProj.assets = mergedAssets;
-        targetProj.images = syncRes.images?.length ? syncRes.images : mergedAssets;
-        targetProj.artboards.forEach((b) => {
-          b.slots.forEach((s, slotIdx) => {
-            if (!s) return;
-            const match = mergedAssets.find(
-              (a) =>
-                (a.artboard_id && a.artboard_id === b.id && a.slot_index === slotIdx) ||
-                (s.wedriveFileId && a.wedrive_file_id && String(a.wedrive_file_id) === String(s.wedriveFileId)) ||
-                (s.filePath && a.path && a.path === s.filePath) ||
-                (s.sourceUrl && a.source_url && a.source_url === s.sourceUrl) ||
-                (s.photoId && a.photo_id && Number(a.photo_id) === Number(s.photoId))
-            );
-            if (!match) return;
-            const bestMirror = unwrapFotoweOriginalUrl(match.mirror_url) || match.mirror_url || null;
-            const bestSource =
-              unwrapFotoweOriginalUrl(match.source_url || match.full_url || match.url) ||
-              match.source_url ||
-              match.full_url ||
-              match.url ||
-              null;
-            if (bestMirror) {
-              s.mirrorUrl = bestMirror;
-              s.fullUrl = bestMirror;
-              s.photoUrl = bestMirror;
-              s.imageUrl = bestMirror;
-              s.src = bestMirror;
-              s.corsUrl = bestMirror;
-              s.thumbUrl = buildFotowePreviewUrl(bestMirror, 320, 62) || s.thumbUrl;
-            }
-            if (!s.sourceUrl && bestSource) s.sourceUrl = bestSource;
-            if (!s.wedriveFileId && match.wedrive_file_id) s.wedriveFileId = match.wedrive_file_id;
-            if (!s.filePath && match.path) s.filePath = match.path;
-            if (!s.photoId && match.photo_id) s.photoId = match.photo_id;
-          });
-        });
-      }
-      if (typeof syncRes.photo_count === 'number' && syncRes.photo_count > 0) {
-        targetProj.initialServerPhotoCount = Math.max(
-          targetProj.initialServerPhotoCount || 0,
-          syncRes.photo_count
-        );
-      }
-      if (wasClean && !disposed && proj === targetProj) {
-        savedSig = sig();
-        status();
-      }
     }
     function newAb(name: string, t: string, s?: number): Artboard {
       return { id: 'ab_' + Math.random().toString(36).slice(2, 9), name, t, s: s == null ? 1 : s, a: 0, slots: [] };
@@ -570,13 +404,33 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     }
     function canModify(): boolean {
       if (!proj) return false;
-      // Mode Shared Workspace: seluruh project lintas user dapat diedit (can_edit: true)
-      proj.canEdit = true;
-      proj.isEditor = true;
-      proj.isReadOnly = false;
-      proj.canManagePermissions = true;
-      proj.canDelete = true;
-      return true;
+      const cu = resolveCurrentUser();
+      const access = resolveProjectAccess(
+        {
+          owner_user_id: proj.ownerUserId,
+          owner_email: proj.ownerEmail,
+          owner_name: proj.ownerName,
+          is_owner: proj.isOwner,
+          is_admin: proj.isAdmin,
+          is_editor: proj.isEditor,
+          can_edit: proj.canEdit,
+          shared_editors: proj.sharedEditors || [],
+          permissions: proj.permissions || [],
+        },
+        cu
+      );
+      const hasFullAccess = Boolean(
+        (cu?.id && Number(cu.id) > 0) ||
+        (cu?.email && cu.email.trim()) ||
+        proj.canEdit !== false ||
+        access.canEdit
+      );
+      proj.canEdit = hasFullAccess;
+      proj.isEditor = access.isEditor || hasFullAccess;
+      proj.isReadOnly = !hasFullAccess;
+      proj.canManagePermissions = access.canManagePermissions || hasFullAccess;
+      proj.canDelete = access.canDelete || hasFullAccess;
+      return hasFullAccess;
     }
     function roleLabel(r: FotoweProjectSummary): string {
       const access = resolveProjectAccess(r, resolveCurrentUser());
@@ -591,11 +445,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     let lastAt = 0;
     let activeToastHideTimer = 0;
     let activeToastRemoveTimer = 0;
-    function toast(
-      t: string,
-      kind?: string,
-      actionLink?: { href: string; download: string; label: string }
-    ) {
+    function toast(t: string, kind?: string) {
       if (disposed || !t) return;
       const b = $('toasts');
       if (!b) return;
@@ -608,23 +458,9 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
       const d = document.createElement('div');
       d.className = 'toast' + (kind === 'err' ? ' err' : '');
-      const span = document.createElement('span');
-      span.textContent = t;
-      d.appendChild(span);
-
-      if (actionLink && actionLink.href && !/^javascript:/i.test(actionLink.href)) {
-        const a = document.createElement('a');
-        a.href = actionLink.href;
-        a.download = actionLink.download;
-        a.target = '_blank';
-        a.rel = 'noopener';
-        a.textContent = actionLink.label;
-        d.appendChild(a);
-      }
-
+      d.textContent = t;
       b.appendChild(d);
 
-      const duration = actionLink ? 9000 : 2800;
       activeToastHideTimer = safeSetTimeout(() => {
         activeToastHideTimer = 0;
         d.classList.add('out');
@@ -632,25 +468,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           activeToastRemoveTimer = 0;
           if (d.parentNode === b) d.remove();
         }, 220);
-      }, duration);
-    }
-    function showBackupDownloadLink(url: string, filename: string, message: string) {
-      if (disposed || !url || /^javascript:/i.test(url)) return;
-      const msgEl = $('msg');
-      if (msgEl) {
-        msgEl.innerHTML = '';
-        const txt = document.createElement('span');
-        txt.textContent = `${message} `;
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        a.target = '_blank';
-        a.rel = 'noopener';
-        a.textContent = `Unduh ${filename}`;
-        msgEl.appendChild(txt);
-        msgEl.appendChild(a);
-      }
-      toast(message, '', { href: url, download: filename, label: 'Unduh ZIP' });
+      }, 2800);
     }
     function say(t: string) {
       const m = $('msg');
@@ -670,47 +488,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       if (svBtn) {
         svBtn.textContent = loading ? 'Menyimpan…' : 'Save Project';
         svBtn.disabled = loading || !canModify();
-      }
-    }
-    function setExportButtonsBusy(
-      busyAction: { target: 'dl' | 'dla' | 'pr'; text: string } | null
-    ) {
-      isExporting = Boolean(busyAction);
-      if (disposed) return;
-      const dlBtn = $('dl') as HTMLButtonElement | null;
-      const dlaBtn = $('dla') as HTMLButtonElement | null;
-      const prBtn = $('pr') as HTMLButtonElement | null;
-      if (busyAction) {
-        if (dlBtn) {
-          dlBtn.disabled = true;
-          dlBtn.textContent = busyAction.target === 'dl' ? busyAction.text : 'Download PNG';
-        }
-        if (dlaBtn) {
-          dlaBtn.disabled = true;
-          dlaBtn.textContent = busyAction.target === 'dla' ? busyAction.text : 'Export All (ZIP)';
-        }
-        if (prBtn) {
-          prBtn.disabled = true;
-          prBtn.textContent = busyAction.target === 'pr' ? busyAction.text : 'Print';
-        }
-        return;
-      }
-
-      if (dlBtn) dlBtn.textContent = 'Download PNG';
-      if (dlaBtn) dlaBtn.textContent = 'Export All (ZIP)';
-      if (prBtn) prBtn.textContent = 'Print';
-
-      if (proj && ab) {
-        const L = cur();
-        const hasAnyFilledOnAb = filled(L) > 0;
-        const hasAnyFilledInProj = proj.artboards.some((b) => b.slots.some((x) => !!(x && x.img)));
-        if (dlBtn) dlBtn.disabled = !hasAnyFilledOnAb;
-        if (prBtn) prBtn.disabled = !hasAnyFilledOnAb;
-        if (dlaBtn) dlaBtn.disabled = !hasAnyFilledInProj;
-      } else {
-        if (dlBtn) dlBtn.disabled = true;
-        if (prBtn) prBtn.disabled = true;
-        if (dlaBtn) dlaBtn.disabled = true;
       }
     }
     function updateSaveAllButton() {
@@ -1040,10 +817,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
       status();
       const disOut = f === 0;
-      ($('dl') as HTMLButtonElement).disabled = isExporting || disOut;
-      ($('pr') as HTMLButtonElement).disabled = isExporting || disOut;
-      ($('dla') as HTMLButtonElement).disabled =
-        isExporting || !proj.artboards.some((b) => b.slots.some((x) => !!(x && x.img)));
+      ($('dl') as HTMLButtonElement).disabled = disOut;
+      ($('pr') as HTMLButtonElement).disabled = disOut;
+      ($('dla') as HTMLButtonElement).disabled = !proj.artboards.some((b) =>
+        b.slots.some((x) => !!(x && x.img))
+      );
       const ct = `${('0' + f).slice(-2)} / ${('0' + L.n).slice(-2)}`;
       const cntEl = $('cnt');
       if (cntEl.textContent !== ct) {
@@ -1059,7 +837,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       $('ft').textContent = `Template ${st.t}${editable ? '' : ' · Mode Baca Saja'}`;
       $('inf').innerHTML =
         `<dt>Project</dt><dd>${esc(proj.name)}</dd>` +
-        `<dt>Pemilik</dt><dd>${esc(proj.ownerName || proj.ownerEmail || 'ADMIN')}</dd>` +
+        `<dt>Pemilik</dt><dd>${esc(proj.ownerName || proj.ownerEmail || 'Anda')}</dd>` +
         `<dt>Akses</dt><dd>${esc(
           proj.isOwner
             ? 'Pemilik'
@@ -1172,23 +950,21 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     ) {
       const scopeProj = targetProj || proj;
       if (!scopeProj) return;
-      const permanentUrl = unwrapFotoweOriginalUrl(uploaded.url || uploaded.file_url || uploaded.cors_url) || uploaded.url || uploaded.file_url || uploaded.cors_url || null;
-      const previewUrl = buildFotowePreviewUrl(permanentUrl, 320, 62) || uploaded.thumb_url || permanentUrl;
+      const permanentUrl = uploaded.url || uploaded.file_url || uploaded.cors_url || null;
       scopeProj.artboards.forEach((b) => {
         b.slots.forEach((s) => {
           if (!s) return;
-          const slotUrl = s.fullUrl || s.photoUrl || s.imageUrl || s.src || null;
+          const slotUrl = s.photoUrl || s.imageUrl || s.src || null;
           const matchesBlob = Boolean(source.blob && s.blob === source.blob);
           const matchesImg = Boolean(source.img && s.img === source.img);
           const matchesData = Boolean(source.dataUrl && slotUrl === source.dataUrl);
           if (matchesBlob || matchesImg || matchesData) {
             s.photoId = uploaded.photo_id || s.photoId || null;
-            s.fullUrl = permanentUrl;
             s.photoUrl = permanentUrl;
             s.imageUrl = permanentUrl;
             s.src = permanentUrl;
             s.corsUrl = uploaded.cors_url || permanentUrl;
-            s.thumbUrl = previewUrl;
+            s.thumbUrl = uploaded.thumb_url || permanentUrl;
             s.fileSize = uploaded.file_size || s.fileSize;
           }
         });
@@ -1205,17 +981,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         oy: 0,
         status: 'filled',
         photoId: null,
-        wedriveFileId: null,
-        filePath: null,
-        mirrorUrl: null,
-        sourceUrl: null,
-        fullUrl: null,
         photoUrl: null,
         imageUrl: null,
         src: null,
         corsUrl: null,
         thumbUrl: null,
-        isPreviewImg: false,
         fileSize: o.blob.size,
       };
     }
@@ -1317,17 +1087,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         name: s.name,
         blob: s.blob,
         photoId: s.photoId,
-        wedriveFileId: s.wedriveFileId ?? null,
-        filePath: s.filePath ?? null,
-        mirrorUrl: s.mirrorUrl ?? null,
-        sourceUrl: s.sourceUrl ?? null,
-        fullUrl: s.fullUrl ?? s.photoUrl ?? null,
         photoUrl: s.photoUrl,
         imageUrl: s.imageUrl ?? s.photoUrl,
         src: s.src ?? s.photoUrl,
         corsUrl: s.corsUrl,
         thumbUrl: s.thumbUrl,
-        isPreviewImg: Boolean(s.isPreviewImg),
         fileSize: s.fileSize,
         z: s.z,
         ox: s.ox,
@@ -1488,270 +1252,48 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       return Math.round(P[t].w * k) * Math.round(P[t].h * k) > 12e7;
     }
 
-    function loadImageFromTempObjectUrl(
-      blob: Blob,
-      tempObjectUrls: string[]
-    ): Promise<HTMLImageElement | null> {
-      return new Promise((resolve) => {
-        let settled = false;
-        const objUrl = URL.createObjectURL(blob);
-        tempObjectUrls.push(objUrl);
-        const im = new Image();
-        const finish = (res: HTMLImageElement | null) => {
-          if (settled) return;
-          settled = true;
-          window.clearTimeout(tid);
-          resolve(res);
-        };
-        const tid = window.setTimeout(() => finish(null), 10000);
-        im.onload = () => finish(im);
-        im.onerror = () => finish(null);
-        im.src = objUrl;
-      });
-    }
-
-    function resolveSlotFullResImageForExport(
-      s: SlotState,
-      tempObjectUrls: string[],
-      dedup: Map<string, Promise<HTMLImageElement | null>>
-    ): Promise<HTMLImageElement | null> {
-      // 1. Jika slot masih memiliki Blob lokal asli (belum berupa preview) dan tidak ditandai preview
-      if (s.blob && s.blob.size > 0) {
-        if (!s.isPreviewImg && s.img && s.img.naturalWidth > 0) {
-          return Promise.resolve(s.img);
-        }
-        return loadImageFromTempObjectUrl(s.blob, tempObjectUrls).then((im) => im || s.img);
-      }
-
-      const origMirrorUrl = unwrapFotoweOriginalUrl(s.mirrorUrl);
-      const origSourceUrl = unwrapFotoweOriginalUrl(s.sourceUrl);
-      const origFullUrl = origMirrorUrl || unwrapFotoweOriginalUrl(s.fullUrl || s.photoUrl || s.imageUrl || s.src) || origSourceUrl;
-      const origCorsUrl = origMirrorUrl || unwrapFotoweOriginalUrl(s.corsUrl);
-      const hasRemoteRef = Boolean(origMirrorUrl || origFullUrl || origCorsUrl || origSourceUrl || s.photoId);
-
-      // 2. Jika gambar sudah full-res di memori DAN aman CORS (blob:/data:/anonymous), gunakan langsung
-      const curSrc = s.img?.src || '';
-      const isSafeImg = Boolean(
-        s.img &&
-          s.img.naturalWidth > 0 &&
-          (!/^https?:/i.test(curSrc) || s.img.crossOrigin === 'anonymous')
-      );
-      if (!s.isPreviewImg && isSafeImg && !/\/preview_cache\.php/i.test(curSrc)) {
-        return Promise.resolve(s.img);
-      }
-
-      if (!hasRemoteRef) {
-        return Promise.resolve(s.img || null);
-      }
-
-      const cacheKey = origMirrorUrl
-        ? `mirror:${origMirrorUrl}`
-        : origFullUrl
-        ? `full:${origFullUrl}`
-        : origCorsUrl
-        ? `cors:${origCorsUrl}`
-        : `id:${s.photoId}`;
-      let pending = dedup.get(cacheKey);
-      if (!pending) {
-        pending = (async () => {
-          // Prioritas 1: Ambil blob full-res (prioritaskan mirror_url tersinkron agar bebas CORS)
-          const fullBlob = await fetchPhotoBlobCorsSafe({
-            mirrorUrl: origMirrorUrl,
-            corsUrl: origCorsUrl,
-            photoUrl: origFullUrl,
-            sourceUrl: origSourceUrl,
-            photoId: s.photoId,
-          });
-          if (fullBlob) {
-            const decoded = await loadImageFromTempObjectUrl(fullBlob, tempObjectUrls);
-            if (decoded) return decoded;
-          }
-
-          const fileEndpoint = s.photoId
-            ? buildApiUrl(`/fotowe/file.php?id=${encodeURIComponent(String(s.photoId))}`)
-            : null;
-          const candidates = Array.from(
-            new Set(
-              [origMirrorUrl, origCorsUrl, origFullUrl, origSourceUrl, fileEndpoint].filter(
-                (u): u is string => Boolean(u && u.trim() && !/\/preview_cache\.php/i.test(u))
-              )
-            )
-          );
-
-          // Prioritas 2: Load langsung dengan crossOrigin="anonymous"
-          for (const candidateUrl of candidates) {
-            const corsImg = await loadImageFromRemoteUrl(candidateUrl, 'anonymous');
-            if (corsImg && corsImg.naturalWidth > 0) return corsImg;
-          }
-
-          // Prioritas 3: Jika host asal tidak mengirim header CORS, proksi high-res lewat preview_cache CORS endpoint
-          for (const candidateUrl of candidates) {
-            const highResCorsProxy = buildFotowePreviewUrl(candidateUrl, 2400, 95);
-            if (highResCorsProxy) {
-              const proxyBlob = await fetchPhotoPreviewBlobCorsSafe({
-                previewUrl: highResCorsProxy,
-                photoUrl: candidateUrl,
-                photoId: s.photoId,
-                width: 2400,
-                quality: 95,
-              });
-              if (proxyBlob) {
-                const decodedProxy = await loadImageFromTempObjectUrl(proxyBlob, tempObjectUrls);
-                if (decodedProxy) return decodedProxy;
-              }
-              const proxyImg = await loadImageFromRemoteUrl(highResCorsProxy, 'anonymous');
-              if (proxyImg && proxyImg.naturalWidth > 0) return proxyImg;
-            }
-          }
-
-          return s.img || null;
-        })();
-        dedup.set(cacheKey, pending);
-      }
-      return pending;
-    }
-
-    async function prepareArtboardForFullResExport(targetAb: Artboard): Promise<{
-      exportAb: Artboard;
-      cleanup: () => void;
-    }> {
-      const tempObjectUrls: string[] = [];
-      const dedup = new Map<string, Promise<HTMLImageElement | null>>();
-      const L = layout(P[targetAb.t] || P['4R'], S[targetAb.s] || S[1]);
-      const slotLimit = Math.max(L.n, targetAb.slots.length);
-      const exportSlots: SlotState[] = targetAb.slots.map((s) => (s ? { ...s } : blank()));
-      const jobs: Array<() => Promise<void>> = [];
-
-      for (let idx = 0; idx < slotLimit; idx++) {
-        const slot = exportSlots[idx];
-        if (!slot) continue;
-        const hasSource = Boolean(
-          slot.img ||
-            slot.blob ||
-            slot.mirrorUrl ||
-            slot.fullUrl ||
-            slot.photoUrl ||
-            slot.imageUrl ||
-            slot.src ||
-            slot.sourceUrl ||
-            slot.photoId
-        );
-        if (!hasSource || slot.status === 'empty') continue;
-
-        jobs.push(async () => {
-          const fullImg = await resolveSlotFullResImageForExport(slot, tempObjectUrls, dedup);
-          if (fullImg) {
-            slot.img = fullImg;
-            slot.isPreviewImg = false;
-          }
-        });
-      }
-
-      const workerCount = Math.min(4, jobs.length);
-      let cursor = 0;
-      await Promise.all(
-        Array.from({ length: workerCount }, async () => {
-          while (cursor < jobs.length) {
-            const current = cursor++;
-            await jobs[current]();
-          }
-        })
-      );
-
-      return {
-        exportAb: { ...targetAb, slots: exportSlots },
-        cleanup: () => {
-          tempObjectUrls.forEach((u) => {
-            try {
-              URL.revokeObjectURL(u);
-            } catch {}
-          });
-        },
-      };
-    }
-
-    async function rend(a: Artboard): Promise<Uint8Array> {
+    function rend(a: Artboard): Promise<Uint8Array> {
       const p = P[a.t];
       const k = proj!.dpi / 25.4;
       const W = Math.round(p.w * k);
       const H = Math.round(p.h * k);
-      if (W * H > 12e7) throw new Error('big');
-
-      const { exportAb, cleanup } = await prepareArtboardForFullResExport(a);
+      if (W * H > 12e7) return Promise.reject(new Error('big'));
       const o = document.createElement('canvas');
       o.width = W;
       o.height = H;
-      try {
-        const g = o.getContext('2d')!;
-        const isGrayMode = proj!.colorMode === 'grayscale';
-        draw(g, k, false, W, H, 0, exportAb, isGrayMode);
-        if (isGrayMode) {
-          try {
-            gray(g, W, H);
-          } catch {
-            // Canvas already painted with grayscale(100%) filter if cross-origin image tainted
-          }
+      const g = o.getContext('2d')!;
+      const isGrayMode = proj!.colorMode === 'grayscale';
+      draw(g, k, false, W, H, 0, a, isGrayMode);
+      if (isGrayMode) {
+        try {
+          gray(g, W, H);
+        } catch {
+          // Canvas already painted with grayscale(100%) filter if cross-origin image tainted
         }
-        const ppm = Math.round(proj!.dpi / 0.0254);
-        return await new Promise<Uint8Array>((res, rej) => {
-          let settled = false;
-          const finishResolve = (bytes: Uint8Array) => {
-            if (settled) return;
-            settled = true;
-            window.clearTimeout(blobTimer);
-            res(bytes);
-          };
-          const finishReject = (err: unknown) => {
-            if (settled) return;
-            settled = true;
-            window.clearTimeout(blobTimer);
-            rej(err);
-          };
-          const blobTimer = window.setTimeout(() => {
-            finishReject(new Error('Render gambar melebihi batas waktu.'));
-          }, 25000);
-          try {
-            o.toBlob(async (bl) => {
-              if (!bl) return finishReject(new Error('blob'));
-              try {
-                const u = new Uint8Array(await bl.arrayBuffer());
-                if (u.length < 33) {
-                  finishResolve(u);
-                  return;
-                }
-                const c = new Uint8Array(13);
-                const v = new DataView(c.buffer);
-                c.set([112, 72, 89, 115], 0);
-                v.setUint32(4, ppm);
-                v.setUint32(8, ppm);
-                c[12] = 1;
-                const ck = new Uint8Array(21);
-                const dv = new DataView(ck.buffer);
-                dv.setUint32(0, 9);
-                ck.set(c, 4);
-                dv.setUint32(17, crc(c));
-                const full = new Uint8Array(u.length + 21);
-                full.set(u.subarray(0, 33), 0);
-                full.set(ck, 33);
-                full.set(u.subarray(33), 54);
-                finishResolve(full);
-              } catch (convErr) {
-                finishReject(convErr);
-              }
-            }, 'image/png');
-          } catch (blobErr: any) {
-            finishReject(
-              blobErr && /taint|security/i.test(String(blobErr.message || blobErr.name || ''))
-                ? new Error('cors_tainted')
-                : blobErr
-            );
-          }
-        });
-      } finally {
-        cleanup();
-        o.width = 0;
-        o.height = 0;
       }
+      const ppm = Math.round(proj!.dpi / 0.0254);
+      return new Promise((res, rej) => {
+        o.toBlob(async (bl) => {
+          if (!bl) return rej(new Error('blob'));
+          const u = new Uint8Array(await bl.arrayBuffer());
+          const c = new Uint8Array(13);
+          const v = new DataView(c.buffer);
+          c.set([112, 72, 89, 115], 0);
+          v.setUint32(4, ppm);
+          v.setUint32(8, ppm);
+          c[12] = 1;
+          const ck = new Uint8Array(21);
+          const dv = new DataView(ck.buffer);
+          dv.setUint32(0, 9);
+          ck.set(c, 4);
+          dv.setUint32(17, crc(c));
+          const full = new Uint8Array(u.length + 21);
+          full.set(u.subarray(0, 33), 0);
+          full.set(ck, 33);
+          full.set(u.subarray(33), 54);
+          res(full);
+        }, 'image/png');
+      });
     }
 
     function slug(t: string): string {
@@ -1767,32 +1309,15 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       return `${slug(proj!.name)}-${slug(a.name)}-${a.t}-${proj!.dpi}dpi.png`;
     }
 
-    function saveFile(name: string, data: Uint8Array | Blob, mime: string, keepAliveMs = 15000): string {
-      const blob =
-        data instanceof Blob ? data : new Blob([data.buffer as ArrayBuffer], { type: mime });
-      const url = trackObjectUrl(URL.createObjectURL(blob));
+    function saveFile(name: string, data: Uint8Array, mime: string) {
+      const url = URL.createObjectURL(new Blob([data.buffer as ArrayBuffer], { type: mime }));
       const a = document.createElement('a');
       a.href = url;
       a.download = name;
-      a.target = '_blank';
-      a.rel = 'noopener';
       root.appendChild(a);
       a.click();
       a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), keepAliveMs);
-      return url;
-    }
-
-    function triggerUrlDownload(url: string, filename: string) {
-      if (!url || /^javascript:/i.test(url)) return;
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      a.target = '_blank';
-      a.rel = 'noopener';
-      root.appendChild(a);
-      a.click();
-      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
     }
 
     function zip(fs: Array<{ name: string; data: Uint8Array }>): Uint8Array {
@@ -1858,139 +1383,36 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       return o;
     }
 
-    function uint8ArrayToDataUrl(bytes: Uint8Array, mime = 'image/png'): Promise<string> {
-      return new Promise((resolve, reject) => {
-        const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mime });
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (typeof reader.result === 'string') resolve(reader.result);
-          else reject(new Error('Gagal mengonversi PNG ke data_url.'));
-        };
-        reader.onerror = () => reject(reader.error || new Error('Gagal membaca hasil PNG.'));
-        reader.readAsDataURL(blob);
-      });
-    }
-
     async function doExport(all: boolean) {
-      if (!proj || !ab || isExporting) return;
+      if (!proj || !ab) return;
       syncAb();
-      setExportButtonsBusy({
-        target: all ? 'dla' : 'dl',
-        text: all ? 'Menyiapkan ZIP…' : 'Menyiapkan PNG…',
-      });
       try {
         if (!all) {
-          toast('Menyiapkan PNG resolusi penuh…');
           const d = await rend(ab);
-          if (disposed) return;
           saveFile(fname(ab), d, 'image/png');
           toast('PNG berhasil diekspor.');
         } else {
-          const rawFiles: Array<{ name: string; data: Uint8Array }> = [];
-          const apiFiles: Array<{ filename: string; data_url: string }> = [];
+          const fs: Array<{ name: string; data: Uint8Array }> = [];
           const used: Record<string, number> = {};
           const bs = proj.artboards;
-          const MAX_SERVER_ZIP_BYTES = 14 * 1024 * 1024;
-          let estimatedWireBytes = 512;
-
           for (let i = 0; i < bs.length; i++) {
-            if (disposed) return;
-            setExportButtonsBusy({
-              target: 'dla',
-              text: `Render ${i + 1}/${bs.length}`,
-            });
-            toast(`Merender artboard ${i + 1} / ${bs.length} secara berurutan…`);
-            await new Promise((r) => window.setTimeout(r, 16));
-            if (disposed) return;
+            toast(`Mengekspor ${i + 1} / ${bs.length}…`);
             let n = fname(bs[i]);
             used[n] = (used[n] || 0) + 1;
             if (used[n] > 1) n = n.replace(/\.png$/, `-${used[n]}.png`);
-            const pngBytes = await rend(bs[i]);
-            rawFiles.push({ name: n, data: pngBytes });
-
-            const approxDataUrlBytes = Math.ceil((pngBytes.length * 4) / 3) + 64;
-            if (estimatedWireBytes + approxDataUrlBytes <= MAX_SERVER_ZIP_BYTES) {
-              const dataUrl = await uint8ArrayToDataUrl(pngBytes, 'image/png');
-              estimatedWireBytes += dataUrl.length + n.length + 64;
-              if (estimatedWireBytes <= MAX_SERVER_ZIP_BYTES) {
-                apiFiles.push({ filename: n, data_url: dataUrl });
-              }
-            } else {
-              estimatedWireBytes += approxDataUrlBytes;
-            }
-            await new Promise((r) => window.setTimeout(r, 16));
+            fs.push({ name: n, data: await rend(bs[i]) });
+            await new Promise((r) => safeSetTimeout(() => r(undefined), 0));
           }
-
-          if (disposed) return;
-          setExportButtonsBusy({
-            target: 'dla',
-            text: 'Mengemas ZIP…',
-          });
-          toast('Mengemas ZIP…');
-
-          const zipFilename = `${slug(proj.name)}.zip`;
-          const canSendToServer =
-            apiFiles.length === rawFiles.length && estimatedWireBytes <= MAX_SERVER_ZIP_BYTES;
-
-          if (!canSendToServer) {
-            const clientZipBytes = zip(rawFiles);
-            if (disposed) return;
-            const localZipUrl = saveFile(zipFilename, clientZipBytes, 'application/zip', 90000);
-            showBackupDownloadLink(
-              localZipUrl,
-              zipFilename,
-              `Payload > 14 MB: ZIP berisi ${rawFiles.length} artboard dikemas di perangkat.`
-            );
-          } else {
-            try {
-              const serverRes = await fotoweApi.exportZip({
-                projectName: proj.name,
-                files: apiFiles,
-                userOverride: resolveCurrentUser(),
-              });
-              if (disposed) return;
-              if (serverRes.kind === 'url') {
-                const targetFile = serverRes.filename || zipFilename;
-                triggerUrlDownload(serverRes.downloadUrl, targetFile);
-                showBackupDownloadLink(
-                  serverRes.downloadUrl,
-                  targetFile,
-                  `ZIP berisi ${rawFiles.length} artboard siap diunduh.`
-                );
-              } else {
-                const zipUrl = saveFile(zipFilename, serverRes.blob, 'application/zip', 90000);
-                showBackupDownloadLink(
-                  zipUrl,
-                  zipFilename,
-                  `ZIP berisi ${rawFiles.length} artboard berhasil diunduh.`
-                );
-              }
-            } catch {
-              if (disposed) return;
-              const fallbackZipBytes = zip(rawFiles);
-              const fallbackZipUrl = saveFile(zipFilename, fallbackZipBytes, 'application/zip', 90000);
-              showBackupDownloadLink(
-                fallbackZipUrl,
-                zipFilename,
-                `ZIP berisi ${rawFiles.length} artboard dikemas di perangkat.`
-              );
-            }
-          }
+          saveFile(`${slug(proj.name)}-semua-artboard.zip`, zip(fs), 'application/zip');
+          toast(`ZIP berisi ${fs.length} artboard berhasil diekspor.`);
         }
       } catch (e: any) {
-        if (!disposed) {
-          toast(
-            e && e.message === 'big'
-              ? 'Resolusi terlalu tinggi untuk ukuran kertas ini.'
-              : e && e.message === 'cors_tainted'
-              ? 'Gambar lintas domain tidak mengizinkan export langsung. Coba segarkan foto.'
-              : formatFotoweError(e, 'Export gagal. Silakan coba lagi.'),
-            'err'
-          );
-        }
-      } finally {
-        clearFotoweBlobCaches({ fullResOnly: true });
-        setExportButtonsBusy(null);
+        toast(
+          e && e.message === 'big'
+            ? 'Resolusi terlalu tinggi untuk ukuran kertas ini.'
+            : 'Export gagal.',
+          'err'
+        );
       }
     }
 
@@ -1999,26 +1421,15 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
     /* ---- Native Print Sheet (No Iframe) ---- */
     $('pr').onclick = async () => {
-      if (!proj || !ab || isExporting) return;
+      if (!proj || !ab) return;
       toast('Menyiapkan cetak…');
       syncAb();
-      setExportButtonsBusy({ target: 'pr', text: 'Menyiapkan…' });
       let d: Uint8Array;
       try {
         d = await rend(ab);
-      } catch (e: any) {
-        if (!disposed) {
-          toast(
-            e && e.message === 'cors_tainted'
-              ? 'Gambar tidak dapat dicetak karena pembatasan CORS. Coba muat ulang foto.'
-              : formatFotoweError(e, 'Gagal menyiapkan halaman cetak.'),
-            'err'
-          );
-        }
-        setExportButtonsBusy(null);
+      } catch {
+        toast('Export gagal.', 'err');
         return;
-      } finally {
-        setExportButtonsBusy(null);
       }
       if (disposed) return;
 
@@ -2036,17 +1447,12 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       portal.id = 'fotowe-print-portal';
       const img = document.createElement('img');
       img.src = imgUrl;
-      img.style.cssText = `display:block;width:${p.w}mm;height:${p.h}mm;max-height:100vh;page-break-after:avoid;margin:0;padding:0`;
+      img.style.cssText = `display:block;width:${p.w}mm;height:${p.h}mm;margin:0;padding:0`;
       portal.appendChild(img);
       document.body.appendChild(portal);
       document.body.classList.add('fotowe-printing');
 
-      let printFallbackTimer = 0;
       const cleanupPrint = () => {
-        if (printFallbackTimer) {
-          window.clearTimeout(printFallbackTimer);
-          printFallbackTimer = 0;
-        }
         window.removeEventListener('afterprint', cleanupPrint);
         document.body.classList.remove('fotowe-printing');
         portal.remove();
@@ -2062,23 +1468,14 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           return;
         }
         window.addEventListener('afterprint', cleanupPrint, { once: true });
-        printFallbackTimer = window.setTimeout(cleanupPrint, 60000);
-        try {
-          window.print();
-        } catch {
-          cleanupPrint();
-          toast('Dialog cetak dibatalkan.', 'err');
-        }
+        window.print();
       };
 
       if (img.complete) {
         triggerPrint();
       } else {
         img.onload = triggerPrint;
-        img.onerror = () => {
-          cleanupPrint();
-          toast('Gagal memuat gambar cetak.', 'err');
-        };
+        img.onerror = cleanupPrint;
       }
     };
 
@@ -2214,17 +1611,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       name: string;
       blob: Blob | null;
       photoId?: number | null;
-      wedriveFileId?: string | number | null;
-      filePath?: string | null;
-      mirrorUrl?: string | null;
-      sourceUrl?: string | null;
-      fullUrl?: string | null;
       photoUrl?: string | null;
       imageUrl?: string | null;
       src?: string | null;
       corsUrl?: string | null;
       thumbUrl?: string | null;
-      isPreviewImg?: boolean;
       fileSize?: number;
       z: number;
       ox: number;
@@ -2270,17 +1661,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           name: s.name,
           blob: s.blob,
           photoId: s.photoId,
-          wedriveFileId: s.wedriveFileId ?? null,
-          filePath: s.filePath ?? null,
-          mirrorUrl: s.mirrorUrl ?? null,
-          sourceUrl: s.sourceUrl ?? null,
-          fullUrl: s.fullUrl ?? s.photoUrl ?? null,
           photoUrl: s.photoUrl,
           imageUrl: s.imageUrl ?? s.photoUrl,
           src: s.src ?? s.photoUrl,
           corsUrl: s.corsUrl,
           thumbUrl: s.thumbUrl,
-          isPreviewImg: Boolean(s.isPreviewImg),
           fileSize: s.fileSize,
           z: s.z,
           ox: s.ox,
@@ -2341,17 +1726,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           name: c.name,
           blob: c.blob,
           photoId: c.photoId,
-          wedriveFileId: c.wedriveFileId ?? null,
-          filePath: c.filePath ?? null,
-          mirrorUrl: c.mirrorUrl ?? null,
-          sourceUrl: c.sourceUrl ?? null,
-          fullUrl: c.fullUrl ?? c.photoUrl ?? null,
           photoUrl: c.photoUrl,
           imageUrl: c.imageUrl ?? c.photoUrl,
           src: c.src ?? c.photoUrl,
           corsUrl: c.corsUrl,
           thumbUrl: c.thumbUrl,
-          isPreviewImg: Boolean(c.isPreviewImg),
           fileSize: c.fileSize,
           z: c.z,
           ox: c.ox,
@@ -2397,7 +1776,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         a.push(`#${b.id}${b.name}${b.t}${b.s}${b.a}`);
         b.slots.forEach((x) => {
           const sz = x && x.blob ? x.blob.size : x?.fileSize || 0;
-          const urlKey = x?.fullUrl || x?.photoUrl || x?.imageUrl || x?.src || '';
+          const urlKey = x?.photoUrl || x?.imageUrl || x?.src || '';
           a.push(
             x && (x.img || urlKey)
               ? [
@@ -2424,11 +1803,9 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         el.textContent = 'Mode Baca Saja';
         return;
       }
-      const curSig = sig();
-      const isRemoteClean = proj.isRemotePersisted && savedSig !== null && savedSig === curSig;
-      const isLocalClean = !isRemoteClean && localSavedSig !== null && localSavedSig === curSig;
-      hasUnsavedChanges = !(isRemoteClean || isLocalClean);
-      if (isRemoteClean) {
+      const isClean = proj.isRemotePersisted && savedSig !== null && savedSig === sig();
+      hasUnsavedChanges = !isClean;
+      if (isClean) {
         dirtyProjects.delete(String(proj.id));
       } else {
         dirtyProjects.set(String(proj.id), proj);
@@ -2436,12 +1813,10 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       updateSaveAllButton();
       el.textContent =
         busy ||
-        (isRemoteClean
-          ? 'Semua perubahan tersimpan'
-          : isLocalClean
-          ? 'Tersimpan lokal (offline)'
-          : !proj.isRemotePersisted && localSavedSig === null
+        (!proj.isRemotePersisted || savedSig === null
           ? 'Belum tersimpan'
+          : !hasUnsavedChanges
+          ? 'Semua perubahan tersimpan'
           : 'Ada perubahan belum disimpan');
     }
 
@@ -2510,40 +1885,15 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         const limit = Math.max(L.n, b.slots.length);
         for (let idx = 0; idx < limit; idx++) {
           const x = b.slots[idx];
-          if (
-            x &&
-            (x.img ||
-              x.mirrorUrl ||
-              x.fullUrl ||
-              x.photoUrl ||
-              x.imageUrl ||
-              x.src ||
-              x.sourceUrl ||
-              x.photoId ||
-              x.wedriveFileId)
-          ) {
+          if (x && (x.img || x.photoUrl || x.imageUrl || x.src || x.photoId)) {
             photoCount++;
             if (!firstPhotoUrl) {
-              firstPhotoUrl =
-                unwrapFotoweOriginalUrl(
-                  x.mirrorUrl || x.fullUrl || x.photoUrl || x.imageUrl || x.src || x.sourceUrl
-                ) ||
-                x.thumbUrl ||
-                (x.photoId ? buildApiUrl(`/fotowe/file.php?id=${encodeURIComponent(String(x.photoId))}`) : null);
+              firstPhotoUrl = x.photoUrl || x.imageUrl || x.src || x.thumbUrl || null;
             }
           }
         }
       });
-      const firstAbOnly = targetProj.artboards[0]
-        ? serializeArtboards({ ...targetProj, artboards: [targetProj.artboards[0]] })
-        : [];
-      const fullSerialized = serializeArtboards(targetProj);
-      const rebuiltImages = buildProjectImagesArray(fullSerialized, targetProj.assets || targetProj.images || []);
-      const combinedPhotoCount = Math.max(
-        photoCount,
-        Number(serverSummary?.photo_count ?? serverSummary?.photos ?? 0) || 0,
-        rebuiltImages.length > 0 && photoCount === 0 ? rebuiltImages.length : 0
-      );
+      const serializedArtboards = serializeArtboards(targetProj);
       const colorMode: FotoweColorMode = targetProj.colorMode === 'grayscale' ? 'grayscale' : 'rgb';
       const firstPaper = targetProj.artboards[0]?.t || serverSummary?.paperSize || '4R';
       const resolvedEditors =
@@ -2553,17 +1903,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               .filter((p) => ['editor', 'admin', 'owner'].includes(String(p.permission || '').toLowerCase()))
               .map((p) => p.user_email || p.user_id || '')
               .filter(Boolean);
-      const rawThumb = serverSummary?.thumbnail_url ?? targetProj.thumbnailUrl ?? null;
-      const safeThumbUrl =
-        rawThumb && rawThumb.startsWith('data:') && firstPhotoUrl
-          ? buildFotowePreviewUrl(firstPhotoUrl, 320, 62) || firstPhotoUrl
-          : buildFotowePreviewUrl(rawThumb, 320, 62) ?? rawThumb;
-      const previewUrl =
-        buildFotowePreviewUrl(
-          serverSummary?.preview_url ?? safeThumbUrl ?? firstPhotoUrl,
-          320,
-          62
-        ) ?? safeThumbUrl;
       return {
         id: targetProj.id,
         name: targetProj.name,
@@ -2574,26 +1913,17 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         paperSize: firstPaper,
         active: targetProj.active,
         n: targetProj.artboards.length,
-        photos: combinedPhotoCount,
-        photo_count: combinedPhotoCount,
-        images: rebuiltImages,
-        assets: targetProj.assets || rebuiltImages,
-        thumbnail_url: safeThumbUrl,
-        preview_url: previewUrl,
-        fallback_preview_url:
-          serverSummary?.fallback_preview_url ??
-          (firstPhotoUrl ? buildFotowePreviewUrl(firstPhotoUrl, 320, 62) || firstPhotoUrl : null),
+        photos: photoCount,
+        thumbnail_url: serverSummary?.thumbnail_url ?? targetProj.thumbnailUrl ?? null,
+        fallback_preview_url: serverSummary?.fallback_preview_url ?? firstPhotoUrl ?? null,
         artboards:
           serverSummary?.artboards && serverSummary.artboards.length > 0
-            ? serverSummary.artboards.slice(0, 1)
-            : firstAbOnly,
+            ? serverSummary.artboards
+            : serializedArtboards,
         visibility: targetProj.visibility,
         version: serverSummary?.version ?? targetProj.version ?? 1,
         owner_user_id: serverSummary?.owner_user_id ?? targetProj.ownerUserId ?? 0,
-        owner_name:
-          serverSummary?.owner_name && serverSummary.owner_name !== 'ADMIN'
-            ? serverSummary.owner_name
-            : targetProj.ownerName || serverSummary?.owner_name || 'ADMIN',
+        owner_name: serverSummary?.owner_name ?? targetProj.ownerName ?? 'Anda',
         owner_email: serverSummary?.owner_email ?? targetProj.ownerEmail ?? '',
         is_owner: serverSummary?.is_owner ?? targetProj.isOwner,
         is_admin: serverSummary?.is_admin ?? targetProj.isAdmin,
@@ -2713,34 +2043,15 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         const mappedSlots: FotoweSlotPayload[] = [];
         for (let idx = 0; idx < maxSlots; idx++) {
           const s = b.slots[idx];
-          const rawMirror = s ? s.mirrorUrl || null : null;
-          const resolvedMirror = unwrapFotoweOriginalUrl(rawMirror) || rawMirror;
-          const rawSource = s ? s.sourceUrl || null : null;
-          const resolvedSource = unwrapFotoweOriginalUrl(rawSource) || rawSource;
-          const rawUrl = s
-            ? resolvedMirror || s.fullUrl || s.photoUrl || s.imageUrl || s.src || resolvedSource || null
-            : null;
-          const resolvedUrl = unwrapFotoweOriginalUrl(rawUrl) || rawUrl;
-          const resolvedCors = resolvedMirror || unwrapFotoweOriginalUrl(s?.corsUrl) || s?.corsUrl || resolvedUrl;
-          const resolvedThumb = buildFotowePreviewUrl(resolvedUrl, 320, 62) || s?.thumbUrl || resolvedUrl;
-          const hasMediaRef = Boolean(
-            s && (s.photoId || s.wedriveFileId || resolvedMirror || resolvedUrl || resolvedSource || s.filePath)
-          );
-          if (s && (s.img || s.status === 'filled') && hasMediaRef) {
+          const resolvedUrl = s ? (s.photoUrl || s.imageUrl || s.src || null) : null;
+          if (s && (s.img || s.status === 'filled') && (s.photoId || resolvedUrl)) {
             mappedSlots.push({
               slot_index: idx,
               photo_id: s.photoId ?? null,
-              wedrive_file_id: s.wedriveFileId ?? null,
-              mirror_url: resolvedMirror,
-              source_url: resolvedSource || resolvedUrl,
-              full_url: resolvedUrl,
               photo_url: resolvedUrl,
               imageUrl: resolvedUrl,
-              url: resolvedUrl,
-              path: s.filePath ?? null,
-              cors_url: resolvedCors,
-              thumb_url: resolvedThumb,
-              preview_url: resolvedThumb,
+              cors_url: s.corsUrl ?? resolvedUrl,
+              thumb_url: s.thumbUrl ?? resolvedUrl,
               name: s.name || 'foto.jpg',
               file_size: s.fileSize || (s.blob ? s.blob.size : 0),
               z: s.z,
@@ -2755,16 +2066,9 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             mappedSlots.push({
               slot_index: idx,
               photo_id: null,
-              wedrive_file_id: null,
-              mirror_url: null,
-              source_url: null,
-              full_url: null,
               photo_url: null,
-              url: null,
-              path: null,
               cors_url: null,
               thumb_url: null,
-              preview_url: null,
               name: '',
               file_size: 0,
               z: 1,
@@ -2801,15 +2105,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         targetProj.thumbnailUrl = coverData;
       }
       const artboardsPayload = serializeArtboards(targetProj);
-      const imagesPayload = buildProjectImagesArray(
-        artboardsPayload,
-        targetProj.assets || targetProj.images || []
-      );
-      targetProj.images = imagesPayload;
-      const photoCountVal = Math.max(
-        countFilledPhotosInProj(targetProj),
-        imagesPayload.length
-      );
       const activeAb = targetProj.artboards[targetProj.active] || targetProj.artboards[0];
       const paperSize = activeAb?.t || '4R';
       const activePaper = P[paperSize] || P['4R'];
@@ -2833,8 +2128,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         visibility: targetProj.visibility,
         shared_editors: selectedEditors,
         permissions: targetProj.permissions || [],
-        photo_count: photoCountVal,
-        images: imagesPayload,
         artboards: artboardsPayload,
       });
 
@@ -2875,17 +2168,13 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         paper_size: paperSize,
         paperSize,
         artboard_count: artboardsPayload.length,
-        photo_count: photoCountVal,
         canvas_json: canvasJsonString,
         active: targetProj.active,
         thumbnail_url: coverData || targetProj.thumbnailUrl || null,
         artboards: artboardsPayload,
-        images: imagesPayload,
-        assets: targetProj.assets || imagesPayload,
         permissions: targetProj.permissions || [],
         isRemotePersisted: targetProj.isRemotePersisted,
         isOwner: targetProj.isOwner,
-        initialServerPhotoCount: targetProj.initialServerPhotoCount || 0,
       };
     }
 
@@ -2897,10 +2186,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       const persistedId = String(
         resSummary.id || (targetProj.isRemotePersisted ? targetProj.id : prevLocalId)
       );
-      clearOfflineProjectDraft(scopeIdentityRef.current, prevLocalId);
-      clearOfflineProjectDraft(scopeIdentityRef.current, persistedId);
-      if (prevLocalId && prevLocalId !== persistedId) {
-        void deleteProjectFromIndexedDb(scopeIdentityRef.current, prevLocalId);
+      if (persistedId && persistedId !== prevLocalId) {
         plist = plist.filter((item) => String(item.id) !== String(prevLocalId));
         dirtyProjects.delete(prevLocalId);
         targetProj.id = persistedId;
@@ -2928,10 +2214,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       if (typeof resSummary.version === 'number') {
         targetProj.version = resSummary.version;
       }
-      targetProj.initialServerPhotoCount = Math.max(
-        countFilledPhotosInProj(targetProj),
-        Number(resSummary.photo_count ?? resSummary.photos ?? 0) || 0
-      );
       const savedTs = resSummary.saved || Date.now();
       targetProj.saved = savedTs;
 
@@ -2939,62 +2221,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       upsertSummary(mergedSummary);
     }
 
-    function buildOfflineSnapshot(targetProj: ProjectData): Record<string, any> {
-      const artboardsPayload = serializeArtboards(targetProj);
-      const imagesPayload = buildProjectImagesArray(
-        artboardsPayload,
-        targetProj.assets || targetProj.images || []
-      );
-      const activeAb = targetProj.artboards[targetProj.active] || targetProj.artboards[0];
-      const paperSize = activeAb?.t || '4R';
-      const colorMode: FotoweColorMode = targetProj.colorMode === 'grayscale' ? 'grayscale' : 'rgb';
-      const cu = resolveCurrentUser();
-      return {
-        id: targetProj.id,
-        name: targetProj.name,
-        dpi: targetProj.dpi,
-        colorMode,
-        color_mode: colorMode,
-        paperSize,
-        paper_size: paperSize,
-        active: targetProj.active,
-        visibility: targetProj.visibility,
-        shared_editors: targetProj.sharedEditors || [],
-        permissions: targetProj.permissions || [],
-        owner_user_id: targetProj.ownerUserId || cu.id || 0,
-        owner_email: targetProj.ownerEmail || cu.email || '',
-        owner_name: targetProj.ownerName || cu.full_name || cu.name || 'ADMIN',
-        isRemotePersisted: targetProj.isRemotePersisted,
-        thumbnail_url: targetProj.thumbnailUrl || null,
-        photo_count: Math.max(countFilledPhotosInProj(targetProj), imagesPayload.length),
-        images: imagesPayload,
-        assets: targetProj.assets || imagesPayload,
-        artboards: artboardsPayload,
-        saved: Date.now(),
-      };
-    }
-
     function saveProject(manual: boolean, opts?: { suppressToast?: boolean }): Promise<boolean> {
       if (!proj || !canModify()) return Promise.resolve(false);
-      // Anti data hilang: blokir simpan bila artboards kosong atau semua slot kosong padahal photo_count server > 0
-      if (!Array.isArray(proj.artboards) || proj.artboards.length === 0) {
-        if (manual && !opts?.suppressToast) {
-          toast('Penyimpanan diblokir: artboard project tidak boleh kosong.', 'err');
-        }
-        return Promise.resolve(false);
-      }
-      if (
-        (proj.initialServerPhotoCount || 0) > 0 &&
-        countFilledPhotosInProj(proj) === 0
-      ) {
-        if (manual && !opts?.suppressToast) {
-          toast(
-            'Penyimpanan diblokir: semua slot foto kosong sementara project server memiliki foto.',
-            'err'
-          );
-        }
-        return Promise.resolve(false);
-      }
 
       if (activeSavePromise) {
         trailingSaveRequested = true;
@@ -3007,126 +2235,37 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         do {
           trailingSaveRequested = false;
           syncAb();
-          if (
-            !Array.isArray(targetProj.artboards) ||
-            targetProj.artboards.length === 0 ||
-            ((targetProj.initialServerPhotoCount || 0) > 0 &&
-              countFilledPhotosInProj(targetProj) === 0)
-          ) {
-            lastSucceeded = false;
-            continue;
-          }
           const prevLocalId = targetProj.id;
 
-          busy = 'Menyimpan ke IndexedDB…';
+          busy = 'Menyimpan…';
           setSaveBarLoading(true);
           status();
-
-          // 1. Simpan snapshot ke IndexedDB terlebih dahulu agar aman sebelum sinkron server
-          const idbSnapshot = buildOfflineSnapshot(targetProj);
-          const savedToIdb = await saveProjectToIndexedDb(scopeIdentityRef.current, idbSnapshot);
-          const preSyncSig = sig();
-
-          if (!disposed && proj === targetProj) {
-            busy = 'Menyinkronkan…';
-            status();
-          }
 
           try {
             const payload = await buildSavePayload(targetProj);
             // Capture signature AFTER uploads/compression settle so permanent URLs match cleanly
             const postUploadSig = sig();
-            let syncedSig = postUploadSig;
             const resSummary = await fotoweApi.saveProject(payload, resolveCurrentUser());
             applySavedProjectResult(targetProj, prevLocalId, resSummary);
-
-            // Sinkronkan aset WEDRIVE ke fotowe_project_assets & buat backup di fotowe_project_backups
-            const hasBridgeableAssets = payload.artboards.some((bItem) =>
-              bItem.slots.some(
-                (slItem) =>
-                  slItem.status !== 'empty' &&
-                  Boolean(slItem.wedrive_file_id || slItem.path || slItem.source_url || slItem.full_url)
-              )
-            );
-            if (hasBridgeableAssets) {
-              try {
-                const syncRes = await fotoweApi.syncWedriveBridge({
-                  projectId: resSummary.id || targetProj.id,
-                  projectName: targetProj.name,
-                  artboards: payload.artboards,
-                  assets: targetProj.assets || targetProj.images,
-                  userOverride: resolveCurrentUser(),
-                });
-                if (!disposed) {
-                  const hadNoEditDuringSync = proj === targetProj && sig() === postUploadSig;
-                  applySyncedBridgeAssets(targetProj, syncRes);
-                  if (hadNoEditDuringSync) {
-                    syncedSig = sig();
-                  }
-                  upsertSummary(buildSummaryFromProj(targetProj, targetProj.saved || Date.now(), resSummary));
-                }
-              } catch {
-                // Jangan menggagalkan Save Project jika mirror bridge sementara offline
-              }
-            }
-
-            // Perbarui cache IndexedDB dengan ID server yang tersinkron
-            void saveProjectToIndexedDb(scopeIdentityRef.current, {
-              ...buildOfflineSnapshot(targetProj),
-              isRemotePersisted: true,
-              synced_at: Date.now(),
-            });
             lastSucceeded = true;
 
             if (!disposed && proj && proj === targetProj) {
               busy = '';
-              if (sig() === syncedSig) {
-                savedSig = syncedSig;
-                localSavedSig = null;
+              if (sig() === postUploadSig) {
+                savedSig = postUploadSig;
                 hasUnsavedChanges = false;
               }
               setSaveBarLoading(false);
               status();
               if (manual && !opts?.suppressToast && !trailingSaveRequested) {
-                toast('Tersimpan di IndexedDB & Cloud.');
+                toast('Tersimpan di Cloud.');
               }
             }
           } catch (err: any) {
             lastSucceeded = false;
-            const savedOfflineFallback = saveOfflineProjectDraft(
-              scopeIdentityRef.current,
-              targetProj.id,
-              idbSnapshot
-            );
-            const hasLocalSaved = savedToIdb || savedOfflineFallback;
-
-            if (isOfflineOrNetworkError(err) && hasLocalSaved) {
-              const offlineSummary = buildSummaryFromProj(
-                targetProj,
-                idbSnapshot.saved || Date.now()
-              );
-              upsertSummary(offlineSummary);
-              if (!disposed && proj && proj === targetProj) {
-                busy = '';
-                if (sig() === preSyncSig) {
-                  localSavedSig = preSyncSig;
-                  hasUnsavedChanges = false;
-                }
-                setSaveBarLoading(false);
-                status();
-                if (manual && !opts?.suppressToast && !trailingSaveRequested) {
-                  toast('Offline/Timeout: project disimpan di IndexedDB lokal.');
-                }
-              }
-              continue;
-            }
-
-            if (hasLocalSaved && !disposed && proj && proj === targetProj && sig() === preSyncSig) {
-              localSavedSig = preSyncSig;
-            }
             const errMsg = formatFotoweError(
               err,
-              'Gagal menyinkronkan ke server. Salinan tersimpan aman di IndexedDB.'
+              'Gagal menyimpan project ke server. Periksa koneksi Anda lalu coba lagi.'
             );
             if (!disposed) {
               busy = '';
@@ -3151,18 +2290,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         await activeSavePromise.catch(() => {});
       }
 
-      if (
-        proj &&
-        canModify() &&
-        Array.isArray(proj.artboards) &&
-        proj.artboards.length > 0 &&
-        !(
-          proj.isRemotePersisted &&
-          (proj.initialServerPhotoCount || 0) > 0 &&
-          countFilledPhotosInProj(proj) === 0
-        ) &&
-        (!proj.isRemotePersisted || savedSig !== sig())
-      ) {
+      if (proj && canModify() && (!proj.isRemotePersisted || savedSig !== sig())) {
         dirtyProjects.set(String(proj.id), proj);
       }
 
@@ -3171,11 +2299,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         (cu?.id && Number(cu.id) > 0) || (cu?.email && cu.email.trim())
       );
       const pendingList = Array.from(dirtyProjects.values()).filter(
-        (p) =>
-          (hasLoggedIn || p.canEdit || p.isEditor || p.isOwner || p.isAdmin) &&
-          Array.isArray(p.artboards) &&
-          p.artboards.length > 0 &&
-          !((p.initialServerPhotoCount || 0) > 0 && countFilledPhotosInProj(p) === 0)
+        (p) => hasLoggedIn || p.canEdit || p.isEditor || p.isOwner || p.isAdmin
       );
       isBatchSaving = true;
       setHomeBarLoading(true);
@@ -3229,98 +2353,19 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       }
     }
 
-    async function hydrateServerDetail(detail: FotoweProjectDetail): Promise<{
-      project: ProjectData;
-      missingCount: number;
-      loadedCount: number;
-      hasAnyLoadableMedia: boolean;
-    }> {
-      // Deduplicate fetching low-res preview photos across all artboards/slots with bounded concurrency
-      const fetchPromises = new Map<
-        string,
-        Promise<{ img: HTMLImageElement; name: string; blob: Blob | null; isPreview: boolean } | null>
-      >();
+    async function hydrateServerDetail(detail: FotoweProjectDetail): Promise<{ project: ProjectData; missingCount: number }> {
+      // Deduplicate fetching remote photos across all artboards/slots in this project
+      const fetchPromises = new Map<string, Promise<{ img: HTMLImageElement; name: string; blob: Blob | null } | null>>();
       let missingCount = 0;
-      let loadedCount = 0;
 
-      const rawArtboards = Array.isArray(detail.artboards) ? detail.artboards : [];
-      const detailAssets: FotoweAssetEntry[] = Array.isArray(detail.assets) ? detail.assets : [];
-      const rawDetailImages: FotoweAssetEntry[] = Array.isArray(detail.images) ? detail.images : [];
-      const rebuiltImages: FotoweAssetEntry[] =
-        rawDetailImages.length > 0
-          ? rawDetailImages
-          : buildProjectImagesArray(rawArtboards, detailAssets);
-      const combinedAssets = detailAssets.length > 0 ? detailAssets : rebuiltImages;
-      const projectThumbnailFallback = unwrapFotoweOriginalUrl(
-        detail.raw_thumbnail_url ||
-          detail.thumbnail_url ||
-          detail.preview_url ||
-          detail.fallback_preview_url ||
-          null
-      );
-
-      const findAssetForSlot = (
-        abId: string,
-        slotIdx: number,
-        s: FotoweSlotPayload,
-        seqIdx: number
-      ): FotoweAssetEntry | null => {
-        if (typeof s.im === 'number' && s.im >= 0 && rebuiltImages[s.im]) {
-          return rebuiltImages[s.im];
-        }
-        const matched =
-          combinedAssets.find(
-            (a) =>
-              (a.artboard_id && a.artboard_id === abId && a.slot_index === slotIdx) ||
-              (s.wedrive_file_id && a.wedrive_file_id && String(a.wedrive_file_id) === String(s.wedrive_file_id)) ||
-              (s.path && a.path && a.path === s.path) ||
-              (s.photo_id && a.photo_id && Number(a.photo_id) === Number(s.photo_id))
-          ) || null;
-        if (matched) return matched;
-        if (typeof s.im === 'number' && s.im >= 0 && detailAssets[s.im]) {
-          return detailAssets[s.im];
-        }
-        if (seqIdx >= 0) {
-          return (
-            detailAssets[seqIdx] ||
-            combinedAssets[seqIdx] ||
-            detailAssets[slotIdx] ||
-            combinedAssets[slotIdx] ||
-            null
-          );
-        }
-        return null;
-      };
-
-      const resolveAssetUrl = (asset?: FotoweAssetEntry | null): string | null => {
-        if (!asset) return null;
-        const raw =
-          asset.mirror_url ||
-          asset.full_url ||
-          asset.source_url ||
-          asset.url ||
-          asset.cors_url ||
-          asset.thumb_url ||
-          asset.path ||
-          null;
-        return unwrapFotoweOriginalUrl(raw) || raw;
-      };
-
-      const resolveSlotOriginalUrl = (
-        s: FotoweSlotPayload,
-        assetHint?: FotoweAssetEntry | null,
-        allowThumbFallback = false
-      ): string | null => {
+      const resolveSlotImgUrl = (s: FotoweSlotPayload): string | null => {
         const nestedImg =
           s.image && typeof s.image === 'object'
-            ? s.image.mirror_url ?? s.image.full_url ?? s.image.source_url ?? s.image.url ?? s.image.src ?? null
+            ? s.image.url ?? s.image.src ?? null
             : typeof s.image === 'string'
             ? s.image
             : null;
-        // Urutan fallback: slot.url -> data.assets[i].url -> project.thumbnail_url
-        const slotDirectUrl =
-          s.mirror_url ||
-          s.full_url ||
+        return (
           s.photo_url ||
           s.photoUrl ||
           s.imageUrl ||
@@ -3328,129 +2373,49 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           nestedImg ||
           s.url ||
           s.src ||
-          s.source_url ||
-          s.path ||
-          null;
-        const candidate =
-          slotDirectUrl ||
-          resolveAssetUrl(assetHint) ||
-          (allowThumbFallback ? projectThumbnailFallback : null);
-        return unwrapFotoweOriginalUrl(candidate) || candidate;
+          null
+        );
       };
 
-      const fetchSlotPreviewMedia = (
-        s: FotoweSlotPayload,
-        assetHint?: FotoweAssetEntry | null,
-        sequentialFallbackUrls: string[] = []
-      ): Promise<{ img: HTMLImageElement; name: string; blob: Blob | null; isPreview: boolean } | null> => {
-        const origMirrorUrl = unwrapFotoweOriginalUrl(s.mirror_url || assetHint?.mirror_url || null);
-        const origSourceUrl = unwrapFotoweOriginalUrl(s.source_url || assetHint?.source_url || null);
-        const origFullUrl = resolveSlotOriginalUrl(s, assetHint, true);
-        const origCorsUrl =
-          origMirrorUrl ||
-          unwrapFotoweOriginalUrl(s.cors_url || assetHint?.cors_url) ||
-          s.cors_url ||
-          origFullUrl;
-        const previewSrc =
-          buildFotowePreviewUrl(
-            origFullUrl ||
-              origCorsUrl ||
-              s.preview_url ||
-              s.thumb_url ||
-              assetHint?.thumb_url ||
-              (s.photo_id ? buildApiUrl(`/fotowe/file.php?id=${encodeURIComponent(String(s.photo_id))}`) : null),
-            320,
-            62
-          ) ||
-          s.preview_url ||
-          s.thumb_url ||
-          assetHint?.thumb_url ||
-          projectThumbnailFallback ||
-          null;
-
-        const fallbackSig = sequentialFallbackUrls.join('|');
-        const cacheKey = `${
-          previewSrc
-            ? `prev:${previewSrc}`
-            : origMirrorUrl
-            ? `mir:${origMirrorUrl}`
-            : origFullUrl
-            ? `url:${origFullUrl}`
-            : s.photo_id
-            ? `id:${s.photo_id}`
-            : s.wedrive_file_id
-            ? `wd:${s.wedrive_file_id}`
-            : ''
-        }#fb:${fallbackSig}`;
-
+      const fetchSlotMedia = (
+        s: FotoweSlotPayload
+      ): Promise<{ img: HTMLImageElement; name: string; blob: Blob | null } | null> => {
+        const primaryUrl = resolveSlotImgUrl(s);
+        const cacheKey = primaryUrl
+          ? `url:${primaryUrl}`
+          : s.photo_id
+          ? `id:${s.photo_id}`
+          : `thumb:${s.thumb_url || ''}`;
         let p = fetchPromises.get(cacheKey);
         if (!p) {
           p = (async () => {
-            // Tier 1: Ambil preview rendah ter-cache (w=320&q=62) agar proyek ratusan foto cepat tampil
-            const previewBlob = await fetchPhotoPreviewBlobCorsSafe({
-              previewUrl: previewSrc,
-              corsUrl: origCorsUrl,
-              photoUrl: origFullUrl,
-              photoId: s.photo_id,
-              width: 320,
-              quality: 62,
-            });
-            if (previewBlob) {
-              const loaded = await load(previewBlob, s.name || assetHint?.name || 'foto.jpg');
-              if (loaded) {
-                return { img: loaded.img, name: loaded.name, blob: null, isPreview: true };
-              }
-            }
-
-            // Tier 2: Direct HTMLImageElement preview_cache.php dengan crossOrigin="anonymous"
-            const previewCandidates = Array.from(
-              new Set([previewSrc, s.thumb_url, assetHint?.thumb_url].filter((u): u is string => Boolean(u && u.trim())))
-            );
-            for (const candidateUrl of previewCandidates) {
-              const corsImg = await loadImageFromRemoteUrl(candidateUrl, 'anonymous');
-              if (corsImg) {
-                return { img: corsImg, name: s.name || assetHint?.name || 'foto.jpg', blob: null, isPreview: true };
-              }
-            }
-            for (const candidateUrl of previewCandidates) {
-              const plainImg = await loadImageFromRemoteUrl(candidateUrl, null);
-              if (plainImg) {
-                return { img: plainImg, name: s.name || assetHint?.name || 'foto.jpg', blob: null, isPreview: true };
-              }
-            }
-
-            // Tier 3: Fallback ke file mirror / asli jika preview_cache gagal
-            const origBlob = await fetchPhotoBlobCorsSafe({
-              mirrorUrl: origMirrorUrl,
-              corsUrl: origCorsUrl,
-              photoUrl: origFullUrl,
-              sourceUrl: origSourceUrl,
+            // Tier 1: Fetch blob via CORS-safe loader (supports Bearer auth on file.php & untainted canvas export)
+            const blob = await fetchPhotoBlobCorsSafe({
+              corsUrl: s.cors_url,
+              photoUrl: primaryUrl,
               photoId: s.photo_id,
             });
-            if (origBlob) {
-              const loaded = await load(origBlob, s.name || assetHint?.name || 'foto.jpg');
-              if (loaded) {
-                return { img: loaded.img, name: loaded.name, blob: null, isPreview: false };
+            if (blob) {
+              const loaded = await load(blob, s.name || 'foto.jpg');
+              if (loaded) return loaded;
+            }
+
+            // Tier 2: Direct HTMLImageElement load with crossOrigin="anonymous"
+            const urlCandidates = Array.from(
+              new Set([primaryUrl, s.cors_url, s.thumb_url].filter((u): u is string => Boolean(u && u.trim())))
+            );
+            for (const candidateUrl of urlCandidates) {
+              const corsImg = await loadImageFromRemoteUrl(candidateUrl, 'anonymous');
+              if (corsImg) {
+                return { img: corsImg, name: s.name || 'foto.jpg', blob: null };
               }
             }
 
-            const origCandidates = Array.from(
-              new Set(
-                [origMirrorUrl, origFullUrl, origCorsUrl, origSourceUrl, ...sequentialFallbackUrls].filter(
-                  (u): u is string => Boolean(u && u.trim())
-                )
-              )
-            );
-            for (const candidateUrl of origCandidates) {
-              const corsImg = await loadImageFromRemoteUrl(candidateUrl, 'anonymous');
-              if (corsImg) {
-                return { img: corsImg, name: s.name || assetHint?.name || 'foto.jpg', blob: null, isPreview: false };
-              }
-            }
-            for (const candidateUrl of origCandidates) {
+            // Tier 3: Fallback HTMLImageElement load without crossOrigin so photo remains visible on canvas
+            for (const candidateUrl of urlCandidates) {
               const plainImg = await loadImageFromRemoteUrl(candidateUrl, null);
               if (plainImg) {
-                return { img: plainImg, name: s.name || assetHint?.name || 'foto.jpg', blob: null, isPreview: false };
+                return { img: plainImg, name: s.name || 'foto.jpg', blob: null };
               }
             }
 
@@ -3461,229 +2426,99 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         return p;
       };
 
-      const activeAbIdx = Math.max(0, Math.min(rawArtboards.length - 1, Number(detail.active || 0)));
+      const hydratedArtboards: Artboard[] = await Promise.all(
+        (detail.artboards || []).map(async (b, abIdx) => {
+          const tpl = P[b.t] ? b.t : '4R';
+          const szIdx = S[b.s] ? b.s : 1;
+          const rawSlots = Array.isArray(b.slots) ? b.slots : [];
 
-      interface SlotJob {
-        abIdx: number;
-        slotIdx: number;
-        priority: number;
-        run: () => Promise<void>;
-      }
+          const resolvedEntries = await Promise.all(
+            rawSlots.map(async (q, arrIdx) => {
+              const targetIdx =
+                typeof q?.slot_index === 'number' && Number.isFinite(q.slot_index) && q.slot_index >= 0
+                  ? q.slot_index
+                  : arrIdx;
+              const slotUrl = q ? resolveSlotImgUrl(q) : null;
+              const hasMediaRef = Boolean(q && (q.photo_id || slotUrl) && q.status !== 'empty');
 
-      const slotResults: Array<Array<{ idx: number; slot: SlotState }>> = rawArtboards.map(() => []);
-      const jobs: SlotJob[] = [];
-      let needsBridgeSync = false;
-      let globalFilledSlotSeq = 0;
+              if (hasMediaRef && q) {
+                const rawZ = q.z ?? q.zoom ?? q.scale;
+                const zVal = typeof rawZ === 'number' ? rawZ : Number(rawZ ?? 1) || 1;
+                const rawOx = q.ox ?? q.offset_x ?? q.offsetX;
+                const oxVal = typeof rawOx === 'number' ? rawOx : Number(rawOx ?? 0) || 0;
+                const rawOy = q.oy ?? q.offset_y ?? q.offsetY;
+                const oyVal = typeof rawOy === 'number' ? rawOy : Number(rawOy ?? 0) || 0;
 
-      rawArtboards.forEach((b, abIdx) => {
-        const abIdStr = String(b.id || `ab_${abIdx + 1}`);
-        const rawSlots = Array.isArray(b.slots) ? b.slots : [];
-        rawSlots.forEach((q, arrIdx) => {
-          const targetIdx =
-            typeof q?.slot_index === 'number' && Number.isFinite(q.slot_index) && q.slot_index >= 0
-              ? q.slot_index
-              : arrIdx;
-          const imIdx = typeof q?.im === 'number' && q.im >= 0 ? q.im : null;
-          const hasSlotIntent =
-            Boolean(q) &&
-            q.status !== 'empty' &&
-            Boolean(
-              q.status === 'filled' ||
-                imIdx !== null ||
-                q.photo_id ||
-                q.wedrive_file_id ||
-                q.path ||
-                q.name ||
-                resolveSlotOriginalUrl(q, null, false)
-            );
-          const seqIdx = hasSlotIntent ? globalFilledSlotSeq++ : -1;
-          const assetHint = q ? findAssetForSlot(abIdStr, targetIdx, q, seqIdx) : null;
-          const slotOrigUrl = q ? resolveSlotOriginalUrl(q, assetHint, hasSlotIntent) : null;
-          const slotMirrorUrl = q ? (unwrapFotoweOriginalUrl(q.mirror_url || assetHint?.mirror_url || null) || null) : null;
-          const slotSourceUrl = q ? (unwrapFotoweOriginalUrl(q.source_url || assetHint?.source_url || slotOrigUrl) || slotOrigUrl) : null;
-          const resolvedPhotoId = q?.photo_id ?? assetHint?.photo_id ?? null;
-          const resolvedWedriveId = q?.wedrive_file_id ?? assetHint?.wedrive_file_id ?? null;
-          const resolvedPath = q?.path ?? assetHint?.path ?? null;
-          const hasMediaRef = Boolean(
-            q &&
-              q.status !== 'empty' &&
-              (resolvedPhotoId || resolvedWedriveId || resolvedPath || slotMirrorUrl || slotOrigUrl || hasSlotIntent)
-          );
-
-          const sequentialFallbacks = Array.from(
-            new Set(
-              [
-                resolveAssetUrl(assetHint),
-                seqIdx >= 0 ? resolveAssetUrl(detailAssets[seqIdx]) : null,
-                resolveAssetUrl(detailAssets[targetIdx]),
-                projectThumbnailFallback,
-                detail.thumbnail_url || null,
-              ].filter((u): u is string => Boolean(u && u.trim()))
-            )
-          );
-
-          if (hasMediaRef && q) {
-            if ((resolvedWedriveId || resolvedPath || slotSourceUrl) && !slotMirrorUrl) {
-              needsBridgeSync = true;
-            }
-            const rawZ = q.z ?? q.zoom ?? q.scale;
-            const zVal = typeof rawZ === 'number' ? rawZ : Number(rawZ ?? 1) || 1;
-            const rawOx = q.ox ?? q.offset_x ?? q.offsetX;
-            const oxVal = typeof rawOx === 'number' ? rawOx : Number(rawOx ?? 0) || 0;
-            const rawOy = q.oy ?? q.offset_y ?? q.offsetY;
-            const oyVal = typeof rawOy === 'number' ? rawOy : Number(rawOy ?? 0) || 0;
-            const slotCorsUrl = slotMirrorUrl || unwrapFotoweOriginalUrl(q.cors_url || assetHint?.cors_url) || slotOrigUrl;
-            const slotPreviewUrl =
-              buildFotowePreviewUrl(
-                slotOrigUrl ||
-                  slotCorsUrl ||
-                  q.preview_url ||
-                  q.thumb_url ||
-                  assetHint?.thumb_url ||
-                  projectThumbnailFallback ||
-                  (resolvedPhotoId ? buildApiUrl(`/fotowe/file.php?id=${encodeURIComponent(String(resolvedPhotoId))}`) : null),
-                320,
-                62
-              ) ??
-              q.thumb_url ??
-              assetHint?.thumb_url ??
-              projectThumbnailFallback ??
-              slotOrigUrl;
-
-            jobs.push({
-              abIdx,
-              slotIdx: targetIdx,
-              priority: abIdx === activeAbIdx ? 0 : 1,
-              run: async () => {
-                const media = await fetchSlotPreviewMedia(q, assetHint, sequentialFallbacks);
+                const media = await fetchSlotMedia(q);
                 if (media) {
-                  loadedCount++;
-                  slotResults[abIdx].push({
+                  return {
                     idx: targetIdx,
                     slot: {
                       img: media.img,
-                      name: q.name || assetHint?.name || media.name || 'foto.jpg',
-                      blob: null,
-                      photoId: resolvedPhotoId,
-                      wedriveFileId: resolvedWedriveId,
-                      filePath: resolvedPath,
-                      mirrorUrl: slotMirrorUrl,
-                      sourceUrl: slotSourceUrl,
-                      fullUrl: slotOrigUrl,
-                      photoUrl: slotOrigUrl,
-                      imageUrl: slotOrigUrl,
-                      src: slotOrigUrl,
-                      corsUrl: slotCorsUrl,
-                      thumbUrl: slotPreviewUrl,
-                      isPreviewImg: media.isPreview,
-                      fileSize: q.file_size || assetHint?.file_size || 0,
+                      name: q.name || media.name || 'foto.jpg',
+                      blob: media.blob,
+                      photoId: q.photo_id ?? null,
+                      photoUrl: slotUrl,
+                      imageUrl: slotUrl,
+                      src: slotUrl,
+                      corsUrl: q.cors_url ?? slotUrl,
+                      thumbUrl: q.thumb_url ?? slotUrl,
+                      fileSize: q.file_size || (media.blob ? media.blob.size : 0),
                       z: zVal,
                       ox: oxVal,
                       oy: oyVal,
                       status: 'filled',
-                    },
-                  });
-                } else {
-                  missingCount++;
-                  slotResults[abIdx].push({
-                    idx: targetIdx,
-                    slot: {
-                      img: null,
-                      name: q.name || assetHint?.name || 'foto.jpg',
-                      blob: null,
-                      photoId: resolvedPhotoId,
-                      wedriveFileId: resolvedWedriveId,
-                      filePath: resolvedPath,
-                      mirrorUrl: slotMirrorUrl,
-                      sourceUrl: slotSourceUrl,
-                      fullUrl: slotOrigUrl,
-                      photoUrl: slotOrigUrl,
-                      imageUrl: slotOrigUrl,
-                      src: slotOrigUrl,
-                      corsUrl: slotCorsUrl,
-                      thumbUrl: slotPreviewUrl,
-                      isPreviewImg: false,
-                      fileSize: q.file_size || assetHint?.file_size || 0,
-                      z: zVal,
-                      ox: oxVal,
-                      oy: oyVal,
-                      status: 'filled',
-                    },
-                  });
+                    } as SlotState,
+                  };
                 }
-              },
-            });
-          } else {
-            slotResults[abIdx].push({ idx: targetIdx, slot: blank() });
-          }
-        });
-      });
+                missingCount++;
+                // Preserve metadata so saving never erases existing remote photo references
+                return {
+                  idx: targetIdx,
+                  slot: {
+                    img: null,
+                    name: q.name || 'foto.jpg',
+                    blob: null,
+                    photoId: q.photo_id ?? null,
+                    photoUrl: slotUrl,
+                    imageUrl: slotUrl,
+                    src: slotUrl,
+                    corsUrl: q.cors_url ?? slotUrl,
+                    thumbUrl: q.thumb_url ?? slotUrl,
+                    fileSize: q.file_size || 0,
+                    z: zVal,
+                    ox: oxVal,
+                    oy: oyVal,
+                    status: 'filled',
+                  } as SlotState,
+                };
+              }
+              return { idx: targetIdx, slot: blank() };
+            })
+          );
 
-      // Prioritaskan artboard aktif agar editor langsung terbuka cepat, dengan maks 6 koneksi paralel
-      jobs.sort((a, b) => a.priority - b.priority || a.abIdx - b.abIdx || a.slotIdx - b.slotIdx);
-      const concurrency = Math.min(6, jobs.length);
-      let cursor = 0;
-      await Promise.all(
-        Array.from({ length: concurrency }, async () => {
-          while (cursor < jobs.length) {
-            const job = jobs[cursor++];
-            await job.run();
+          const maxIdx = resolvedEntries.reduce((mx, entry) => Math.max(mx, entry.idx), -1);
+          const hydratedSlots: SlotState[] = [];
+          for (let i = 0; i <= maxIdx; i++) {
+            hydratedSlots[i] = blank();
           }
+          resolvedEntries.forEach((entry) => {
+            hydratedSlots[entry.idx] = entry.slot;
+          });
+
+          return {
+            id: b.id || `ab_${abIdx + 1}`,
+            name: b.name || `Artboard ${abIdx + 1}`,
+            t: tpl,
+            s: szIdx,
+            a: typeof b.a === 'number' ? b.a : 0,
+            slots: hydratedSlots,
+          };
         })
       );
 
-      // Verifikasi thumbnail_url/assets/images bila semua slot gagal, agar error tidak muncul selama minimal 1 URL bisa dimuat
-      let hasAnyLoadableMedia = loadedCount > 0;
-      if (!hasAnyLoadableMedia) {
-        const fallbackProbeUrls = Array.from(
-          new Set(
-            [
-              projectThumbnailFallback,
-              detail.thumbnail_url || null,
-              ...combinedAssets.slice(0, 3).map((a) => resolveAssetUrl(a)),
-              ...rebuiltImages.slice(0, 3).map((a) => resolveAssetUrl(a)),
-            ].filter((u): u is string => Boolean(u && u.trim()))
-          )
-        );
-        for (const probeUrl of fallbackProbeUrls) {
-          const probeImg =
-            (await loadImageFromRemoteUrl(probeUrl, 'anonymous')) ||
-            (await loadImageFromRemoteUrl(probeUrl, null));
-          if (probeImg) {
-            hasAnyLoadableMedia = true;
-            break;
-          }
-        }
-      }
-
-      const hydratedArtboards: Artboard[] = rawArtboards.map((b, abIdx) => {
-        const tpl = P[b.t] ? b.t : '4R';
-        const szIdx = S[b.s] ? b.s : 1;
-        const resolvedEntries = slotResults[abIdx] || [];
-        const maxIdx = resolvedEntries.reduce((mx, entry) => Math.max(mx, entry.idx), -1);
-        const hydratedSlots: SlotState[] = [];
-        for (let i = 0; i <= maxIdx; i++) {
-          hydratedSlots[i] = blank();
-        }
-        resolvedEntries.forEach((entry) => {
-          hydratedSlots[entry.idx] = entry.slot;
-        });
-
-        return {
-          id: b.id || `ab_${abIdx + 1}`,
-          name: b.name || `Artboard ${abIdx + 1}`,
-          t: tpl,
-          s: szIdx,
-          a: typeof b.a === 'number' ? b.a : 0,
-          slots: hydratedSlots,
-        };
-      });
-
-      // Jangan pernah membuat "Artboard 1" kosong bila respons server valid tidak memiliki artboard lengkap
       if (!hydratedArtboards.length) {
-        throw new Error(
-          'Data artboard project tidak ditemukan dari server sehingga pembukaan dibatalkan demi keamanan data.'
-        );
+        hydratedArtboards.push(newAb('Artboard 1', '4R', 1));
       }
 
       const resolvedColorMode: FotoweColorMode =
@@ -3692,119 +2527,41 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         ) || 'rgb';
 
       const access = resolveProjectAccess(detail, resolveCurrentUser());
-      const hydratedProj: ProjectData = {
-        id: detail.id,
-        name: detail.name,
-        dpi: detail.dpi || 300,
-        colorMode: resolvedColorMode,
-        active: Math.max(0, Math.min(hydratedArtboards.length - 1, Number(detail.active || 0))),
-        saved: detail.saved,
-        ownerUserId: detail.owner_user_id,
-        ownerName: detail.owner_name,
-        ownerEmail: detail.owner_email,
-        isOwner: access.isOwner,
-        isAdmin: access.isAdmin,
-        isEditor: access.isEditor,
-        canEdit: access.canEdit,
-        isReadOnly: !access.canEdit,
-        canDelete: access.canDelete,
-        canManagePermissions: access.canManagePermissions,
-        accessRole: access.accessRole,
-        visibility: detail.visibility === 'private' ? 'private' : 'workspace',
-        version: detail.version || 1,
-        thumbnailUrl: detail.thumbnail_url || null,
-        sharedEditors: access.sharedEditors,
-        permissions:
-          access.permissions.length > 0
-            ? access.permissions
-            : Array.isArray(detail.permissions)
-            ? detail.permissions
-            : [],
-        assets: combinedAssets,
-        images: rebuiltImages,
-        initialServerPhotoCount: Math.max(detail.photo_count || 0, detail.photos || 0, rebuiltImages.length),
-        artboards: hydratedArtboards,
-        isRemotePersisted: true,
-      };
-
-      // Jika ada foto WEDRIVE yang belum punya mirror_url, sinkronkan ke fotowe_project_assets & backup di background
-      if (
-        needsBridgeSync &&
-        !String(detail.id).startsWith('ftw_') &&
-        hydratedProj.artboards.length > 0 &&
-        countFilledPhotosInProj(hydratedProj) > 0
-      ) {
-        void fotoweApi
-          .syncWedriveBridge({
-            projectId: detail.id,
-            projectName: detail.name,
-            artboards: serializeArtboards(hydratedProj),
-            assets: combinedAssets,
-            userOverride: resolveCurrentUser(),
-          })
-          .then((syncRes) => {
-            if (!disposed) {
-              applySyncedBridgeAssets(hydratedProj, syncRes);
-            }
-          })
-          .catch(() => {
-            // Non-blocking background sync
-          });
-      }
 
       return {
         missingCount,
-        loadedCount,
-        hasAnyLoadableMedia,
-        project: hydratedProj,
+        project: {
+          id: detail.id,
+          name: detail.name,
+          dpi: detail.dpi || 300,
+          colorMode: resolvedColorMode,
+          active: detail.active || 0,
+          saved: detail.saved,
+          ownerUserId: detail.owner_user_id,
+          ownerName: detail.owner_name,
+          ownerEmail: detail.owner_email,
+          isOwner: access.isOwner,
+          isAdmin: access.isAdmin,
+          isEditor: access.isEditor,
+          canEdit: access.canEdit,
+          isReadOnly: !access.canEdit,
+          canDelete: access.canDelete,
+          canManagePermissions: access.canManagePermissions,
+          accessRole: access.accessRole,
+          visibility: detail.visibility === 'private' ? 'private' : 'workspace',
+          version: detail.version || 1,
+          thumbnailUrl: detail.thumbnail_url || null,
+          sharedEditors: access.sharedEditors,
+          permissions:
+            access.permissions.length > 0
+              ? access.permissions
+              : Array.isArray(detail.permissions)
+              ? detail.permissions
+              : [],
+          artboards: hydratedArtboards,
+          isRemotePersisted: true,
+        },
       };
-    }
-
-    async function mergeWithOfflineDrafts(
-      baseList: FotoweProjectSummary[]
-    ): Promise<FotoweProjectSummary[]> {
-      const cu = resolveCurrentUser();
-      const [idbProjects, lsDrafts] = await Promise.all([
-        listProjectsFromIndexedDb(scopeIdentityRef.current, cu).catch(() => []),
-        Promise.resolve(listOfflineProjectDrafts(scopeIdentityRef.current)),
-      ]);
-      const merged = new Map<string, FotoweProjectSummary>();
-      baseList.forEach((item) => {
-        if (item && item.id) merged.set(String(item.id), item);
-      });
-      // IndexedDB menambah/memulihkan project saat offline tanpa menimpa metadata owner/thumbnail server yang sudah ada
-      idbProjects.forEach((draft) => {
-        if (!draft || !draft.id) return;
-        const key = String(draft.id);
-        if (!merged.has(key)) {
-          merged.set(key, draft);
-        }
-      });
-      lsDrafts.forEach((draft) => {
-        if (!draft || !draft.id) return;
-        const key = String(draft.id);
-        const existing = merged.get(key);
-        if (!existing) {
-          merged.set(key, draft);
-        } else if (draft.saved > existing.saved) {
-          merged.set(key, {
-            ...draft,
-            owner_name: existing.owner_name || draft.owner_name,
-            owner_email: existing.owner_email || draft.owner_email,
-            owner_user_id: existing.owner_user_id || draft.owner_user_id,
-          });
-        }
-      });
-      return Array.from(merged.values()).sort((a, b) => b.saved - a.saved);
-    }
-
-    async function loadLocalDetailFallback(id: string): Promise<FotoweProjectDetail | null> {
-      const cu = resolveCurrentUser();
-      const idbDetail = await getProjectFromIndexedDb(scopeIdentityRef.current, id, cu).catch(
-        () => null
-      );
-      if (idbDetail) return idbDetail;
-      return getOfflineProjectDraft(scopeIdentityRef.current, id);
     }
 
     async function openProject(id: string): Promise<void> {
@@ -3813,57 +2570,24 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       }
 
       setHomeBarLoading(true);
-      toast('Membuka project…');
+      toast('Membuka project dari server…');
       try {
-        let detail: FotoweProjectDetail | null = null;
-        let openedFromOffline = false;
-
-        if (String(id).startsWith('ftw_')) {
-          const localOnlyDraft = await loadLocalDetailFallback(id);
-          if (localOnlyDraft) {
-            detail = localOnlyDraft;
-            openedFromOffline = true;
-          }
-        }
-
-        if (!detail) {
-          try {
-            detail = await fotoweApi.getProjectDetail(id, resolveCurrentUser());
-          } catch (err: any) {
-            if (isOfflineOrNetworkError(err)) {
-              const fallbackDraft = await loadLocalDetailFallback(id);
-              if (fallbackDraft) {
-                detail = fallbackDraft;
-                openedFromOffline = true;
-              } else {
-                throw err;
-              }
-            } else {
-              throw err;
-            }
-          }
-        }
-
-        if (disposed || !detail) return;
-        const {
-          project: hydrated,
-          missingCount,
-          loadedCount,
-          hasAnyLoadableMedia,
-        } = await hydrateServerDetail(detail);
+        const detail = await fotoweApi.getProjectDetail(id, resolveCurrentUser());
+        if (disposed) return;
+        const { project: hydrated, missingCount } = await hydrateServerDetail(detail);
         if (disposed) return;
 
         const dbProjectId = String(hydrated.id || id);
         hydrated.id = dbProjectId;
-        hydrated.isRemotePersisted = !openedFromOffline && !dbProjectId.startsWith('ftw_');
+        hydrated.isRemotePersisted = true;
 
         ab = null;
         proj = hydrated;
-        activeProjectId = hydrated.isRemotePersisted ? normalizeWireProjectId(dbProjectId) : 0;
+        activeProjectId = normalizeWireProjectId(dbProjectId);
         persistLastActiveProjectId(dbProjectId);
-        useAb(Math.max(0, Math.min(hydrated.artboards.length - 1, hydrated.active || 0)));
+        useAb(0);
 
-        if (parseFotoweHash().isEditor) route();
+        if (window.location.hash.slice(1) === 'editor') route();
         else window.location.hash = 'editor';
 
         $('editor').classList.toggle('gray', hydrated.colorMode === 'grayscale');
@@ -3873,20 +2597,12 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         frame();
 
         // Set baseline savedSig AFTER initial setup/clamp/frame so status immediately reads saved
-        if (openedFromOffline) {
-          savedSig = null;
-          localSavedSig = sig();
-        } else {
-          savedSig = sig();
-          localSavedSig = null;
-        }
+        savedSig = sig();
         hasUnsavedChanges = false;
         status();
         kick();
 
-        if (openedFromOffline) {
-          toast('Project dibuka dari IndexedDB lokal.');
-        } else if (missingCount > 0 && loadedCount === 0 && !hasAnyLoadableMedia) {
+        if (missingCount > 0) {
           toast(`${missingCount} foto pada project ini tidak dapat dimuat dari server.`, 'err');
         } else if (!canModify()) {
           toast('Mode baca saja: Anda dapat melihat, export PNG/ZIP, dan mencetak project ini.');
@@ -3917,21 +2633,16 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       try {
         const list = await fotoweApi.listProjects(resolveCurrentUser());
         if (disposed) return;
-        plist = await mergeWithOfflineDrafts(list);
-        if (disposed) return;
+        plist = list;
         isLoadingList = false;
         listError = '';
       } catch (err: any) {
         if (disposed) return;
         isLoadingList = false;
-        plist = await mergeWithOfflineDrafts(plist);
-        if (disposed) return;
-        listError = plist.length
-          ? ''
-          : formatFotoweError(
-              err,
-              'Tidak dapat terhubung ke server FOTOWE. Periksa koneksi internet Anda lalu coba lagi.'
-            );
+        listError = formatFotoweError(
+          err,
+          'Tidak dapat terhubung ke server FOTOWE. Periksa koneksi internet Anda lalu coba lagi.'
+        );
       } finally {
         isRefreshingList = false;
         if (!disposed) renderProjects();
@@ -3972,10 +2683,10 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         return;
       }
 
-      if (!visibleProjects.length && !plist.length) {
+      if (!visibleProjects.length) {
         stateEl.hidden = false;
         stateEl.className = 'pj-status-box';
-        stateEl.innerHTML = '<span>Belum ada project tersimpan di workspace</span>';
+        stateEl.innerHTML = '<span>Belum ada project tersimpan untuk akun ini</span>';
         return;
       }
 
@@ -4008,10 +2719,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             ? imgField.url || imgField.src || ''
             : '';
         const candidate =
-          slot.preview_url ||
-          slot.thumb_url ||
-          slot.mirror_url ||
-          slot.full_url ||
           slot.photo_url ||
           slot.photoUrl ||
           slot.imageUrl ||
@@ -4019,13 +2726,10 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           imgObjUrl ||
           slot.url ||
           slot.src ||
-          slot.source_url ||
+          slot.thumb_url ||
           slot.cors_url ||
-          (slot.photo_id ? buildApiUrl(`/fotowe/file.php?id=${encodeURIComponent(String(slot.photo_id))}`) : '') ||
           '';
-        const clean = typeof candidate === 'string' ? candidate.trim() : '';
-        if (!clean) return '';
-        return buildFotowePreviewUrl(clean, 320, 62) || clean;
+        return typeof candidate === 'string' ? candidate.trim() : '';
       }
 
       function renderProjectCardThumbnail(illEl: HTMLElement, r: FotoweProjectSummary) {
@@ -4065,25 +2769,15 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             const slotEl = document.createElement('div');
             slotEl.className = 'mini-paper-slot';
             const slotData = slotsArr[idx];
-            const fallbackRaw = idx === 0 && r.fallback_preview_url ? r.fallback_preview_url : '';
-            const fallbackPreview = fallbackRaw ? buildFotowePreviewUrl(fallbackRaw, 320, 62) || fallbackRaw : '';
-            const slotUrl = resolveSlotPreviewUrl(slotData) || fallbackPreview;
+            const slotUrl =
+              resolveSlotPreviewUrl(slotData) || (idx === 0 ? r.fallback_preview_url || '' : '');
             if (slotUrl) {
               slotEl.classList.add('is-filled');
               const slotImg = document.createElement('img');
               slotImg.className = 'mini-paper-slot-img';
               slotImg.loading = 'lazy';
-              slotImg.decoding = 'async';
               slotImg.alt = '';
-              slotImg.crossOrigin = 'anonymous';
-              let retriedPlain = false;
               slotImg.onerror = () => {
-                if (!retriedPlain) {
-                  retriedPlain = true;
-                  slotImg.removeAttribute('crossorigin');
-                  slotImg.src = slotUrl;
-                  return;
-                }
                 slotImg.remove();
                 slotEl.classList.remove('is-filled');
               };
@@ -4097,37 +2791,22 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           illEl.appendChild(sheet);
         };
 
-        const rawThumb =
-          (typeof r.preview_url === 'string' && r.preview_url.trim()) ||
-          (typeof r.thumbnail_url === 'string' && r.thumbnail_url.trim()) ||
-          '';
-        const thumbSrc = rawThumb ? buildFotowePreviewUrl(rawThumb, 320, 62) || rawThumb : '';
+        const thumbSrc = typeof r.thumbnail_url === 'string' ? r.thumbnail_url.trim() : '';
         if (thumbSrc) {
           const img = document.createElement('img');
           img.loading = 'lazy';
-          img.decoding = 'async';
           img.alt = r.name || 'Preview Project';
           img.style.objectFit = 'contain';
-          img.crossOrigin = 'anonymous';
           if (isGray) {
             img.style.filter = 'grayscale(100%)';
           }
-          let retriedPlain = false;
           let fellBack = false;
           const triggerFallback = () => {
             if (fellBack) return;
             fellBack = true;
             mountMiniSheetFallback();
           };
-          img.onerror = () => {
-            if (!retriedPlain) {
-              retriedPlain = true;
-              img.removeAttribute('crossorigin');
-              img.src = thumbSrc;
-              return;
-            }
-            triggerFallback();
-          };
+          img.onerror = triggerFallback;
           img.onload = () => {
             if (img.naturalWidth === 0) triggerFallback();
           };
@@ -4159,9 +2838,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         }
 
         d.querySelector('.tn')!.textContent = r.name;
-        const displayPhotoCount = r.photo_count ?? r.photos ?? 0;
         d.querySelector('.td')!.textContent =
-          `${r.n} artboard · ${displayPhotoCount} foto · Oleh ${r.owner_name || r.owner_email || 'ADMIN'}`;
+          `${r.n} artboard · ${r.photos} foto · Oleh ${r.owner_name || r.owner_email || 'Tim'}`;
         const cardColorLabel =
           (r.color_mode || r.colorMode) === 'grayscale' ? 'GRAYSCALE' : 'RGB';
         d.querySelector('.tf span')!.textContent =
@@ -4181,37 +2859,17 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               sub: `“${r.name}” beserta semua artboard dan fotonya akan dihapus permanen dari server workspace.`,
               okLabel: 'Hapus',
               ok: () => {
-                if (String(r.id).startsWith('ftw_')) {
-                  clearOfflineProjectDraft(scopeIdentityRef.current, r.id);
-                  void deleteProjectFromIndexedDb(scopeIdentityRef.current, r.id);
-                  dirtyProjects.delete(String(r.id));
-                  plist = plist.filter((x) => String(x.id) !== String(r.id));
-                  if (proj && String(proj.id) === String(r.id)) {
-                    proj = null;
-                    activeProjectId = 0;
-                    ab = null;
-                    savedSig = null;
-                    localSavedSig = null;
-                  }
-                  renderProjects();
-                  toast('Project lokal berhasil dihapus.');
-                  return;
-                }
                 setHomeBarLoading(true);
                 fotoweApi
                   .deleteProject(r.id)
                   .then(() => {
                     if (disposed) return;
-                    clearOfflineProjectDraft(scopeIdentityRef.current, r.id);
-                    void deleteProjectFromIndexedDb(scopeIdentityRef.current, r.id);
-                    dirtyProjects.delete(String(r.id));
                     plist = plist.filter((x) => String(x.id) !== String(r.id));
                     if (proj && String(proj.id) === String(r.id)) {
                       proj = null;
                       activeProjectId = 0;
                       ab = null;
                       savedSig = null;
-                      localSavedSig = null;
                     }
                     renderProjects();
                     toast('Project berhasil dihapus dari semua perangkat.');
@@ -4400,7 +3058,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             active: 0,
             artboards: [newAb('Artboard 1', size, hsz)],
             ownerUserId: me?.id ? Number(me.id) : undefined,
-            ownerName: me?.name || me?.email || 'ADMIN',
+            ownerName: me?.name || me?.email || 'Anda',
             ownerEmail: me?.email || '',
             isOwner: true,
             isEditor: false,
@@ -4417,8 +3075,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           dirtyProjects.set(String(proj.id), proj);
           useAb(0);
           savedSig = null;
-          localSavedSig = null;
-          if (parseFotoweHash().isEditor) route();
+          if (window.location.hash.slice(1) === 'editor') route();
           else window.location.hash = 'editor';
         },
       });
@@ -4722,17 +3379,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
                 name: x.name,
                 blob: x.blob,
                 photoId: x.photoId,
-                wedriveFileId: x.wedriveFileId ?? null,
-                filePath: x.filePath ?? null,
-                mirrorUrl: x.mirrorUrl ?? null,
-                sourceUrl: x.sourceUrl ?? null,
-                fullUrl: x.fullUrl ?? x.photoUrl ?? null,
                 photoUrl: x.photoUrl,
                 imageUrl: x.imageUrl ?? x.photoUrl,
                 src: x.src ?? x.photoUrl,
                 corsUrl: x.corsUrl,
                 thumbUrl: x.thumbUrl,
-                isPreviewImg: Boolean(x.isPreviewImg),
                 fileSize: x.fileSize,
                 z: x.z,
                 ox: x.ox,
@@ -4831,8 +3482,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     }
 
     onSelectGalleryPhotoRef.current = async (photo: WedriveSelectedPhoto) => {
-      const rawUrl = String(photo?.mirror_url || photo?.url || photo?.source_url || '').trim();
-      const fileUrl = unwrapFotoweOriginalUrl(rawUrl) || rawUrl;
+      const fileUrl = String(photo?.url || '').trim();
       if (disposed || !fileUrl) return;
       if (!proj || !ab || $('editor').hidden) {
         setGalleryOpen(false);
@@ -4850,59 +3500,22 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       }
 
       const fileTitle = photo?.title || 'pas-foto.jpg';
-      const wedriveFileId = photo?.wedrive_file_id ?? null;
-      const filePath = photo?.path ?? null;
-      const mirrorTarget = photo?.mirror_url
-        ? unwrapFotoweOriginalUrl(photo.mirror_url) || photo.mirror_url
-        : null;
-      const sourceTarget =
-        (photo?.source_url ? unwrapFotoweOriginalUrl(photo.source_url) || photo.source_url : '') ||
-        fileUrl;
-      const corsTarget =
-        mirrorTarget || unwrapFotoweOriginalUrl(photo?.cors_url || fileUrl) || photo?.cors_url || fileUrl;
-      const previewUrl = buildFotowePreviewUrl(fileUrl, 320, 62) || photo?.thumb_url || fileUrl;
+      const corsTarget = photo?.cors_url || fileUrl;
       let loadedSlotMedia: { img: HTMLImageElement; name: string; blob: Blob } | null = null;
-      let loadedAsPreview = false;
 
-      // Muat preview cache 320px/q=62 lebih dahulu agar kanvas instan, simpan full_url asli untuk export 300 DPI
-      const previewBlob = await fetchPhotoPreviewBlobCorsSafe({
-        previewUrl,
+      const blob = await fetchPhotoBlobCorsSafe({
         corsUrl: corsTarget,
         photoUrl: fileUrl,
-        width: 320,
-        quality: 62,
       });
-      if (previewBlob) {
-        loadedSlotMedia = await load(previewBlob, fileTitle);
-        loadedAsPreview = Boolean(loadedSlotMedia);
-      }
-
-      if (!loadedSlotMedia) {
-        const previewImgCors = await loadImageFromRemoteUrl(previewUrl, 'anonymous');
-        if (previewImgCors) {
-          loadedSlotMedia = { img: previewImgCors, name: fileTitle, blob: new Blob([], { type: 'image/jpeg' }) };
-          loadedAsPreview = true;
-        }
-      }
-
-      if (!loadedSlotMedia) {
-        const blob = await fetchPhotoBlobCorsSafe({
-          mirrorUrl: mirrorTarget,
-          corsUrl: corsTarget,
-          photoUrl: fileUrl,
-          sourceUrl: sourceTarget,
-        });
-        if (blob) {
-          rememberPhotoBlob(fileUrl, blob);
-          if (corsTarget) rememberPhotoBlob(corsTarget, blob);
-          loadedSlotMedia = await load(blob, fileTitle);
-          loadedAsPreview = false;
-        }
+      if (blob) {
+        rememberPhotoBlob(fileUrl, blob);
+        if (corsTarget) rememberPhotoBlob(corsTarget, blob);
+        loadedSlotMedia = await load(blob, fileTitle);
       }
 
       if (!loadedSlotMedia) {
         const candidates = Array.from(
-          new Set([mirrorTarget, corsTarget, fileUrl, sourceTarget].filter((u): u is string => Boolean(u && u.trim())))
+          new Set([corsTarget, fileUrl].filter((u): u is string => Boolean(u && u.trim())))
         );
         for (const candidateUrl of candidates) {
           const corsImg = await loadImageFromRemoteUrl(candidateUrl, 'anonymous');
@@ -4912,7 +3525,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               name: fileTitle,
               blob: new Blob([], { type: 'image/jpeg' }),
             };
-            loadedAsPreview = false;
             break;
           }
         }
@@ -4925,7 +3537,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
                 name: fileTitle,
                 blob: new Blob([], { type: 'image/jpeg' }),
               };
-              loadedAsPreview = false;
               break;
             }
           }
@@ -4937,23 +3548,14 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         throw new Error('Foto dari WEDRIVE gagal dimuat ke kanvas.');
       }
 
-      const targetProj = proj;
       put(st.a, loadedSlotMedia);
       const activeSlot = slots[st.a];
       if (activeSlot) {
-        // Remote WEDRIVE file menyimpan wedrive_file_id, url, path, mirrorUrl & sourceUrl
-        activeSlot.blob = null;
-        activeSlot.wedriveFileId = wedriveFileId;
-        activeSlot.filePath = filePath;
-        activeSlot.mirrorUrl = mirrorTarget;
-        activeSlot.sourceUrl = sourceTarget;
-        activeSlot.fullUrl = fileUrl;
         activeSlot.photoUrl = fileUrl;
         activeSlot.imageUrl = fileUrl;
         activeSlot.src = fileUrl;
         activeSlot.corsUrl = corsTarget;
-        activeSlot.thumbUrl = previewUrl;
-        activeSlot.isPreviewImg = loadedAsPreview;
+        activeSlot.thumbUrl = photo?.thumb_url || fileUrl;
         if (photo?.file_size) activeSlot.fileSize = photo.file_size;
       }
 
@@ -4961,87 +3563,14 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       ui();
       renderStrip();
       setGalleryOpen(false);
-
-      // Sinkronkan aset terpilih ke fotowe_project_assets & buat snapshot fotowe_project_backups
-      const syncedAb = targetProj.artboards[targetProj.active];
-      const serialized = serializeArtboards(targetProj);
-      void fotoweApi
-        .syncWedriveBridge({
-          projectId: targetProj.isRemotePersisted ? targetProj.id : 0,
-          projectName: targetProj.name,
-          artboards: serialized,
-          assets: [
-            {
-              wedrive_file_id: wedriveFileId,
-              artboard_id: syncedAb?.id || null,
-              slot_index: st.a,
-              mirror_url: mirrorTarget,
-              source_url: sourceTarget,
-              full_url: fileUrl,
-              url: fileUrl,
-              cors_url: corsTarget,
-              thumb_url: previewUrl,
-              path: filePath,
-              name: fileTitle,
-              file_size: photo?.file_size || 0,
-            },
-          ],
-          userOverride: resolveCurrentUser(),
-        })
-        .then((syncRes) => {
-          if (!disposed) {
-            applySyncedBridgeAssets(targetProj, syncRes);
-          }
-        })
-        .catch(() => {
-          // Slot tetap menyimpan url + source_url + path + wedrive_file_id secara aman
-        });
     };
 
-    /* ---- Internal FOTOWE Sub-Routing (Home <-> Editor / #editor#export) ---- */
-    function parseFotoweHash(rawHash = window.location.hash): {
-      isEditor: boolean;
-      focusExport: boolean;
-    } {
-      const clean = String(rawHash || '').replace(/^#/, '').toLowerCase();
-      const parts = clean.split('#').filter(Boolean);
-      return {
-        isEditor: parts.includes('editor') || parts.includes('export'),
-        focusExport: parts.includes('export'),
-      };
-    }
-
-    function focusExportPanel() {
-      if (disposed) return;
-      const panel = $('exportPanel');
-      if (!panel) return;
-      panel.classList.remove('export-focus');
-      void panel.offsetWidth;
-      panel.classList.add('export-focus');
-      if (typeof panel.scrollIntoView === 'function') {
-        panel.scrollIntoView({ behavior: RM ? 'auto' : 'smooth', block: 'center' });
-      }
-      const focusTarget =
-        !($('dl') as HTMLButtonElement).disabled
-          ? ($('dl') as HTMLButtonElement)
-          : !($('dla') as HTMLButtonElement).disabled
-          ? ($('dla') as HTMLButtonElement)
-          : ($('pr') as HTMLButtonElement);
-      if (focusTarget && typeof focusTarget.focus === 'function') {
-        try {
-          focusTarget.focus({ preventScroll: true });
-        } catch {}
-      }
-      safeSetTimeout(() => {
-        if (!disposed) panel.classList.remove('export-focus');
-      }, 2200);
-    }
-
+    /* ---- Internal FOTOWE Sub-Routing (Home <-> Editor) ---- */
     function route() {
       if (disposed) return;
       if (!/^\/aplikasi\/fotowe/i.test(window.location.pathname)) return;
-      const { isEditor, focusExport } = parseFotoweHash();
-      if (isEditor && proj) {
+      const h = window.location.hash.slice(1);
+      if (h === 'editor' && proj) {
         if (st.a >= cur().n) st.a = 0;
         swap('editor', 'home');
         $('editor').classList.toggle('gray', proj.colorMode === 'grayscale');
@@ -5049,22 +3578,9 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         ui();
         renderStrip();
         say('');
-        if (focusExport) {
-          safeSetTimeout(focusExportPanel, 80);
-        }
       } else {
         if (proj) {
-          const canQueueProject =
-            canModify() &&
-            Array.isArray(proj.artboards) &&
-            proj.artboards.length > 0 &&
-            !(
-              proj.isRemotePersisted &&
-              (proj.initialServerPhotoCount || 0) > 0 &&
-              countFilledPhotosInProj(proj) === 0
-            ) &&
-            (!proj.isRemotePersisted || savedSig !== sig());
-          if (canQueueProject) {
+          if (canModify() && (!proj.isRemotePersisted || savedSig !== sig())) {
             dirtyProjects.set(String(proj.id), proj);
           }
           refreshList({ silent: true });
@@ -5166,8 +3682,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       await refreshList({ silent: false });
       if (disposed) return;
 
-      const { isEditor, focusExport } = parseFotoweHash();
-      if (isEditor) {
+      if (window.location.hash.slice(1) === 'editor') {
         const validProjects = plist.filter((p) => !isEmptyUntitledProject(p));
         if (validProjects.length) {
           const lastId = readLastActiveProjectId();
@@ -5175,38 +3690,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             (lastId && validProjects.find((p) => String(p.id) === lastId)) ||
             validProjects[0];
           return openProject(target.id);
-        }
-        if (focusExport) {
-          const me = getStoredUser();
-          ab = null;
-          activeProjectId = 0;
-          proj = {
-            id: uid(),
-            name: 'Project Pas Foto',
-            dpi: 300,
-            colorMode: 'rgb',
-            active: 0,
-            artboards: [newAb('Artboard 1', '4R', hsz)],
-            ownerUserId: me?.id ? Number(me.id) : undefined,
-            ownerName: me?.name || me?.email || 'ADMIN',
-            ownerEmail: me?.email || '',
-            isOwner: true,
-            isEditor: false,
-            canEdit: true,
-            isReadOnly: false,
-            canDelete: true,
-            canManagePermissions: true,
-            accessRole: 'owner',
-            visibility: 'workspace',
-            sharedEditors: [],
-            permissions: [],
-            isRemotePersisted: false,
-          };
-          useAb(0);
-          savedSig = null;
-          localSavedSig = null;
-          route();
-          return;
         }
         window.location.hash = 'home';
       }
@@ -5220,7 +3703,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     }, 15000);
 
     route();
-    void pruneFotoweLocalCaches();
     const fr =
       document.fonts && document.fonts.ready
         ? Promise.race([
@@ -5246,7 +3728,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       root.removeEventListener('pointerdown', onPointerDownRipple);
       activeObjectUrls.forEach((u) => URL.revokeObjectURL(u));
       activeObjectUrls.clear();
-      clearFotoweBlobCaches({ fullResOnly: true });
     };
   }, []);
 
@@ -5442,8 +3923,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
                 </button>
                 <span />
               </div>
-              <div className="lbl" id="exportPanelLbl">Export</div>
-              <div className="row" id="exportPanel">
+              <div className="lbl">Export</div>
+              <div className="row">
                 <button type="button" className="pill" id="dl">
                   Download PNG
                 </button>
