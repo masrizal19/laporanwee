@@ -16,6 +16,9 @@ import {
   runWithConcurrency,
   resolveProjectName,
   isPlaceholderProjectName,
+  isValidServerProjectId,
+  isEmptyDummyProject,
+  isNewEmptyPasFotoBaru,
   FOTOWE_MAX_CONCURRENCY,
   FotoweArtboardPayload,
   FotoweColorMode,
@@ -201,6 +204,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     }
     interface ProjectData {
       id: string;
+      dbId?: string | number;
       name: string;
       dpi: number;
       qualityPreset: FotoweQualityPreset;
@@ -373,6 +377,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     let openRequestToken = 0;
     let isOpeningProject = false;
     let activeContextMenuCleanup: (() => void) | null = null;
+    const selectedProjectIds = new Set<string>();
+    let isBatchActionRunning = false;
 
     function isEditorHash(hash = window.location.hash): boolean {
       return /^#editor(?:[#/?].*)?$/i.test(String(hash || '').trim());
@@ -448,6 +454,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       return /^https?:\/\//i.test(url.trim());
     }
     function isEmptyUntitledProject(p: FotoweProjectSummary): boolean {
+      if (isEmptyDummyProject(p)) return true;
       const normName = (p.name || '').trim().toLowerCase();
       const isUntitled =
         !normName ||
@@ -455,6 +462,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         normName === 'untitled' ||
         normName === 'untitled project';
       return isUntitled && (p.photos || 0) <= 0;
+    }
+    function isEmptyNewPasFotoBaruProj(targetProj: ProjectData | null | undefined): boolean {
+      if (!targetProj) return false;
+      const wireId = getActiveProjectId(targetProj);
+      return isNewEmptyPasFotoBaru(targetProj.name, countProjectPhotos(targetProj), wireId);
     }
     function newAb(name: string, t: string, s?: number): Artboard {
       return { id: 'ab_' + Math.random().toString(36).slice(2, 9), name, t, s: s == null ? 1 : s, a: 0, slots: [] };
@@ -2001,6 +2013,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     const onPointerDownRipple = (e: PointerEvent) => {
       if (RM) return;
       const target = e.target as HTMLElement | null;
+      if (target?.closest?.('.pjc-check,.pd-more')) return;
       const el = target?.closest?.('.b,.pill,.tc') as HTMLButtonElement | null;
       if (!el || el.disabled) return;
       const r = el.getBoundingClientRect();
@@ -2237,9 +2250,9 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       }
       const isClean = proj.isRemotePersisted && savedSig !== null && savedSig === sig();
       hasUnsavedChanges = !isClean;
-      if (isClean) {
+      if (isClean || isEmptyNewPasFotoBaruProj(proj) || proj.artboards.length === 0) {
         dirtyProjects.delete(String(proj.id));
-        localBackupProjects.delete(String(proj.id));
+        if (isClean) localBackupProjects.delete(String(proj.id));
       } else {
         dirtyProjects.set(String(proj.id), proj);
       }
@@ -2666,12 +2679,21 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     }
 
     function getActiveProjectId(target: ProjectData | null): string | number {
-      if (!target || !target.isRemotePersisted) return 0;
+      if (!target) return 0;
+      if (isValidServerProjectId(target.dbId)) {
+        return normalizeWireProjectId(target.dbId);
+      }
+      if (!target.isRemotePersisted) {
+        if (isValidServerProjectId(target.id)) {
+          return normalizeWireProjectId(target.id);
+        }
+        return 0;
+      }
       if (target === proj) {
         const fromState = normalizeWireProjectId(activeProjectId);
-        if (fromState !== 0) return fromState;
+        if (isValidServerProjectId(fromState)) return fromState;
       }
-      return normalizeWireProjectId(target.id);
+      return isValidServerProjectId(target.id) ? normalizeWireProjectId(target.id) : 0;
     }
 
     async function buildSavePayload(targetProj: ProjectData): Promise<FotoweSaveProjectPayload> {
@@ -2724,6 +2746,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
       return {
         id: currentProjectId || 0,
+        dbId: currentProjectId || 0,
+        db_id: currentProjectId || 0,
         project_id: currentProjectId || 0,
         user_id: cu.id || targetProj.ownerUserId || 0,
         email: cu.email || targetProj.ownerEmail || '',
@@ -2782,13 +2806,21 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       prevLocalId: string,
       resSummary: FotoweProjectSummary
     ) {
-      const persistedId = String(
-        resSummary.id || (targetProj.isRemotePersisted ? targetProj.id : prevLocalId)
-      );
+      const candidatePersisted = isValidServerProjectId(resSummary.id)
+        ? String(resSummary.id)
+        : isValidServerProjectId(targetProj.dbId)
+        ? String(targetProj.dbId)
+        : isValidServerProjectId(targetProj.id)
+        ? String(targetProj.id)
+        : prevLocalId;
+      const persistedId = String(candidatePersisted);
       if (persistedId && persistedId !== prevLocalId) {
         plist = plist.filter((item) => String(item.id) !== String(prevLocalId));
         dirtyProjects.delete(prevLocalId);
         targetProj.id = persistedId;
+      }
+      if (isValidServerProjectId(persistedId)) {
+        targetProj.dbId = normalizeWireProjectId(persistedId);
       }
       targetProj.isRemotePersisted = true;
       dirtyProjects.delete(persistedId);
@@ -2920,6 +2952,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
       return {
         id: currentProjectId || 0,
+        dbId: currentProjectId || 0,
+        db_id: currentProjectId || 0,
         project_id: currentProjectId || 0,
         user_id: cu.id || targetProj.ownerUserId || 0,
         email: cu.email || targetProj.ownerEmail || '',
@@ -2975,8 +3009,17 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
     function saveProject(manual: boolean, opts?: { suppressToast?: boolean }): Promise<boolean> {
       if (!proj || !canModify()) return Promise.resolve(false);
-      // Guard against overwriting server project with 0 artboards or accidental empty slots
+      // Guard against overwriting server project with 0 artboards, accidental empty slots, or unsaved empty "Pas Foto Baru"
       if (!proj.artboards || proj.artboards.length === 0) {
+        if (manual && !opts?.suppressToast) {
+          toast('Artboard kosong tidak dapat disimpan.', 'err');
+        }
+        return Promise.resolve(false);
+      }
+      if (isEmptyNewPasFotoBaruProj(proj)) {
+        if (manual && !opts?.suppressToast) {
+          toast('Tambahkan minimal 1 foto atau ubah nama project sebelum menyimpan "Pas Foto Baru".', 'err');
+        }
         return Promise.resolve(false);
       }
       if (!manual && (proj.serverPhotoCount || 0) > 0 && countProjectPhotos(proj) === 0) {
@@ -2994,6 +3037,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         do {
           trailingSaveRequested = false;
           if (!targetProj.artboards || targetProj.artboards.length === 0) break;
+          if (isEmptyNewPasFotoBaruProj(targetProj)) break;
           if (!manual && (targetProj.serverPhotoCount || 0) > 0 && countProjectPhotos(targetProj) === 0) {
             break;
           }
@@ -3079,7 +3123,13 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         await activeSavePromise.catch(() => {});
       }
 
-      if (proj && canModify() && (!proj.isRemotePersisted || savedSig !== sig())) {
+      if (
+        proj &&
+        canModify() &&
+        proj.artboards.length > 0 &&
+        !isEmptyNewPasFotoBaruProj(proj) &&
+        (!proj.isRemotePersisted || savedSig !== sig())
+      ) {
         dirtyProjects.set(String(proj.id), proj);
       }
 
@@ -3090,6 +3140,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       const pendingList = Array.from(dirtyProjects.values()).filter(
         (p) =>
           p.artboards.length > 0 &&
+          !isEmptyNewPasFotoBaruProj(p) &&
           !((p.serverPhotoCount || 0) > 0 && countProjectPhotos(p) === 0) &&
           (hasLoggedIn || p.canEdit || p.isEditor || p.isOwner || p.isAdmin)
       );
@@ -3468,6 +3519,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       const access = resolveProjectAccess(detail, resolveCurrentUser());
       const projectObj: ProjectData = {
         id: detail.id,
+        dbId: isValidServerProjectId(detail.id) ? normalizeWireProjectId(detail.id) : undefined,
         name: detail.name,
         dpi: detail.dpi || 300,
         qualityPreset: resolvedQualityPreset,
@@ -3530,6 +3582,9 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
         const dbProjectId = String(hydrated.id || id);
         hydrated.id = dbProjectId;
+        hydrated.dbId = isValidServerProjectId(dbProjectId)
+          ? normalizeWireProjectId(dbProjectId)
+          : hydrated.dbId;
         hydrated.isRemotePersisted = true;
 
         ab = null;
@@ -3957,6 +4012,30 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       });
     }
 
+    function handleDuplicateSingleProject(r: FotoweProjectSummary) {
+      closeContextMenu();
+      const cardName = resolveProjectName(r, r.id);
+      setHomeBarLoading(true);
+      toast(`Menduplikasi “${cardName}”…`);
+      fotoweApi
+        .duplicateProject(r, resolveCurrentUser())
+        .then((created) => {
+          if (disposed) return;
+          upsertSummary(created);
+          renderProjects();
+          toast(`Project diduplikasi menjadi “${resolveProjectName(created, created.id)}”.`);
+          void refreshList({ silent: true, forceRefresh: true });
+        })
+        .catch((err: any) => {
+          if (!disposed) {
+            toast(formatFotoweError(err, 'Gagal menduplikasi project.'), 'err');
+          }
+        })
+        .finally(() => {
+          setHomeBarLoading(isLoadingList);
+        });
+    }
+
     function openProjectContextMenu(
       r: FotoweProjectSummary,
       clientX: number,
@@ -3969,11 +4048,24 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       menu.className = 'fotowe-ctx-menu';
       menu.setAttribute('role', 'menu');
 
+      const pid = String(r.id);
+      const isSelected = selectedProjectIds.has(pid);
+
       const items: Array<
         | { sep: true }
         | { label: string; danger?: boolean; action: () => void }
       > = [
         { label: 'Buka Project', action: () => { closeContextMenu(); void openProject(r.id); } },
+        {
+          label: isSelected ? 'Batal Centang Project' : 'Centang / Pilih Project',
+          action: () => {
+            closeContextMenu();
+            if (selectedProjectIds.has(pid)) selectedProjectIds.delete(pid);
+            else selectedProjectIds.add(pid);
+            updateBatchSelectionUI();
+          },
+        },
+        { label: 'Duplikat Project', action: () => handleDuplicateSingleProject(r) },
         { label: 'Setting Kualitas & DPI', action: () => openProjectSettingsModal(r) },
         { label: 'Ganti Nama Project', action: () => openRenameProjectModal(r) },
         { label: 'Buat Folder Baru', action: () => openCreateFolderModal(r) },
@@ -4148,6 +4240,387 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       }
     }
 
+    function getVisibleHomeProjects(): {
+      allVisibleProjects: FotoweProjectSummary[];
+      visibleProjects: FotoweProjectSummary[];
+    } {
+      const allVisibleProjects = plist.filter((p) => !isEmptyUntitledProject(p));
+      const visibleProjects =
+        selectedFolderFilter === 'all'
+          ? allVisibleProjects
+          : selectedFolderFilter === 'none'
+          ? allVisibleProjects.filter((p) => !normalizeFolderId(p.folder_id))
+          : allVisibleProjects.filter(
+              (p) => normalizeFolderId(p.folder_id) === selectedFolderFilter
+            );
+      return { allVisibleProjects, visibleProjects };
+    }
+
+    function updateBatchSelectionUI() {
+      if (disposed) return;
+      const { allVisibleProjects, visibleProjects } = getVisibleHomeProjects();
+      const validVisibleSet = new Set(allVisibleProjects.map((p) => String(p.id)));
+      Array.from(selectedProjectIds).forEach((sid) => {
+        if (!validVisibleSet.has(sid)) {
+          selectedProjectIds.delete(sid);
+        }
+      });
+
+      const cards = root.querySelectorAll<HTMLElement>('#pl .pjc[data-pid]');
+      cards.forEach((card) => {
+        const pid = card.dataset.pid || '';
+        const checked = selectedProjectIds.has(pid);
+        card.classList.toggle('is-selected', checked);
+        const chk = card.querySelector<HTMLButtonElement>('.pjc-check');
+        if (chk) {
+          chk.classList.toggle('is-checked', checked);
+          chk.setAttribute('aria-checked', checked ? 'true' : 'false');
+        }
+      });
+
+      const selCount = selectedProjectIds.size;
+      const allVisibleSelected =
+        visibleProjects.length > 0 &&
+        visibleProjects.every((p) => selectedProjectIds.has(String(p.id)));
+
+      const selAllBtn = $('pjSelectAll') as HTMLButtonElement | null;
+      if (selAllBtn) {
+        selAllBtn.hidden = visibleProjects.length === 0;
+        selAllBtn.disabled = isLoadingList || isBatchActionRunning;
+        selAllBtn.textContent = allVisibleSelected ? 'Semua Terpilih' : 'Pilih Semua';
+        selAllBtn.classList.toggle('on', allVisibleSelected);
+      }
+
+      const clearSelBtn = $('pjClearSel') as HTMLButtonElement | null;
+      if (clearSelBtn) {
+        clearSelBtn.hidden = selCount === 0;
+        clearSelBtn.disabled = isBatchActionRunning;
+      }
+
+      const bar = $('pjBatchBar');
+      if (bar) {
+        const homeVisible = !$('home')?.hidden;
+        bar.hidden = !homeVisible || selCount === 0;
+        const countEl = $('pjBatchCount');
+        if (countEl) {
+          countEl.textContent = `${selCount} project dipilih`;
+        }
+        ['batchMoveBtn', 'batchDupBtn', 'batchQualBtn', 'batchDelBtn', 'batchCancelBtn'].forEach(
+          (id) => {
+            const btn = $(id) as HTMLButtonElement | null;
+            if (btn) btn.disabled = isBatchActionRunning;
+          }
+        );
+      }
+    }
+
+    function runBatchDelete() {
+      const selectedIds = Array.from(selectedProjectIds).filter((id) =>
+        isValidServerProjectId(id)
+      );
+      if (!selectedIds.length || isBatchActionRunning) return;
+      modal({
+        title: `Hapus ${selectedIds.length} project terpilih?`,
+        sub: `${selectedIds.length} project beserta seluruh artboard dan fotonya akan dihapus permanen dari server workspace.`,
+        okLabel: 'Hapus Terpilih',
+        ok: () => {
+          isBatchActionRunning = true;
+          updateBatchSelectionUI();
+          setHomeBarLoading(true);
+          const delBtn = $('batchDelBtn') as HTMLButtonElement | null;
+          if (delBtn) delBtn.textContent = 'Menghapus…';
+          fotoweApi
+            .batchDeleteProjects(selectedIds, resolveCurrentUser())
+            .then(async (res) => {
+              if (disposed) return;
+              const deletedSet = new Set(res.succeededIds.map((id) => String(id)));
+              plist = plist.filter((p) => !deletedSet.has(String(p.id)));
+              if (proj && deletedSet.has(String(proj.id))) {
+                proj = null;
+                activeProjectId = 0;
+                ab = null;
+                savedSig = null;
+              }
+              if (res.failed.length > 0) {
+                toast(
+                  `${res.succeededIds.length} project dihapus, ${res.failed.length} gagal dihapus.`,
+                  'err',
+                  { durationMs: 5000 }
+                );
+              } else {
+                toast(`${res.succeededIds.length} project terpilih berhasil dihapus.`);
+              }
+              await refreshList({ silent: true, forceRefresh: true });
+            })
+            .catch((err: any) => {
+              if (!disposed) {
+                toast(formatFotoweError(err, 'Gagal menghapus project terpilih.'), 'err');
+              }
+            })
+            .finally(() => {
+              isBatchActionRunning = false;
+              selectedProjectIds.clear();
+              if (delBtn) delBtn.textContent = 'Hapus Terpilih';
+              setHomeBarLoading(isLoadingList);
+              if (!disposed) {
+                renderProjects();
+                updateBatchSelectionUI();
+              }
+            });
+        },
+      });
+    }
+
+    function openBatchMoveFolderModal() {
+      const selectedIds = Array.from(selectedProjectIds).filter((id) =>
+        isValidServerProjectId(id)
+      );
+      if (!selectedIds.length || isBatchActionRunning) return;
+      const optionsHtml =
+        `<option value="">Tanpa Folder</option>` +
+        foldersList
+          .map((f) => `<option value="${esc(f.id)}">${esc(f.name)}</option>`)
+          .join('');
+      modal({
+        title: `Pindahkan ${selectedIds.length} Project ke Folder`,
+        sub: 'Pilih folder tujuan untuk semua project yang dicentang.',
+        okLabel: 'Pindahkan Semua',
+        body:
+          '<div class="lbl" style="margin-top:14px">Folder tujuan</div>' +
+          `<select id="mbFold">${optionsHtml}</select>`,
+        ok: (mOv) => {
+          const val = mOv.querySelector<HTMLSelectElement>('#mbFold')?.value || '';
+          const targetFolderId = val ? val : null;
+          const targetFolderName = targetFolderId
+            ? foldersList.find((f) => String(f.id) === String(targetFolderId))?.name || null
+            : null;
+          isBatchActionRunning = true;
+          updateBatchSelectionUI();
+          setHomeBarLoading(true);
+          const moveBtn = $('batchMoveBtn') as HTMLButtonElement | null;
+          if (moveBtn) moveBtn.textContent = 'Memindahkan…';
+          fotoweApi
+            .batchUpdateProjectSettings(
+              selectedIds,
+              { folder_id: targetFolderId },
+              resolveCurrentUser()
+            )
+            .then(async (res) => {
+              if (disposed) return;
+              res.updated.forEach((u) => {
+                u.folder_id = targetFolderId;
+                u.folder_name = targetFolderName;
+                applyUpdatedSummaryToState(u);
+              });
+              if (res.failed.length > 0) {
+                toast(
+                  `${res.updated.length} project dipindahkan, ${res.failed.length} gagal.`,
+                  'err',
+                  { durationMs: 5000 }
+                );
+              } else {
+                toast(
+                  targetFolderName
+                    ? `${res.updated.length} project dipindahkan ke folder “${targetFolderName}”.`
+                    : `${res.updated.length} project dikeluarkan dari folder.`
+                );
+              }
+              await refreshList({ silent: true, forceRefresh: true });
+            })
+            .catch((err: any) => {
+              if (!disposed) {
+                toast(formatFotoweError(err, 'Gagal memindahkan folder project terpilih.'), 'err');
+              }
+            })
+            .finally(() => {
+              isBatchActionRunning = false;
+              selectedProjectIds.clear();
+              if (moveBtn) moveBtn.textContent = 'Pindah Folder';
+              setHomeBarLoading(isLoadingList);
+              if (!disposed) {
+                renderProjects();
+                updateBatchSelectionUI();
+              }
+            });
+        },
+      });
+    }
+
+    function runBatchDuplicate() {
+      const selectedIds = Array.from(selectedProjectIds).filter((id) =>
+        isValidServerProjectId(id)
+      );
+      if (!selectedIds.length || isBatchActionRunning) return;
+      isBatchActionRunning = true;
+      updateBatchSelectionUI();
+      setHomeBarLoading(true);
+      const dupBtn = $('batchDupBtn') as HTMLButtonElement | null;
+      if (dupBtn) dupBtn.textContent = 'Menduplikat…';
+      toast(`Menduplikasi ${selectedIds.length} project…`);
+      fotoweApi
+        .batchDuplicateProjects(selectedIds, resolveCurrentUser())
+        .then(async (res) => {
+          if (disposed) return;
+          res.duplicated.forEach((item) => upsertSummary(item));
+          if (res.failed.length > 0) {
+            toast(
+              `${res.duplicated.length} project diduplikasi, ${res.failed.length} gagal.`,
+              'err',
+              { durationMs: 5000 }
+            );
+          } else {
+            toast(`${res.duplicated.length} project berhasil diduplikasi.`);
+          }
+          await refreshList({ silent: true, forceRefresh: true });
+        })
+        .catch((err: any) => {
+          if (!disposed) {
+            toast(formatFotoweError(err, 'Gagal menduplikasi project terpilih.'), 'err');
+          }
+        })
+        .finally(() => {
+          isBatchActionRunning = false;
+          selectedProjectIds.clear();
+          if (dupBtn) dupBtn.textContent = 'Duplikat';
+          setHomeBarLoading(isLoadingList);
+          if (!disposed) {
+            renderProjects();
+            updateBatchSelectionUI();
+          }
+        });
+    }
+
+    function openBatchQualityModal() {
+      const selectedIds = Array.from(selectedProjectIds).filter((id) =>
+        isValidServerProjectId(id)
+      );
+      if (!selectedIds.length || isBatchActionRunning) return;
+      modal({
+        title: `Ubah DPI & Kualitas (${selectedIds.length} Project)`,
+        sub: 'Terapkan resolusi export, preset kualitas, dan mode warna sekaligus ke project terpilih.',
+        okLabel: 'Terapkan ke Semua',
+        body:
+          '<div class="lbl" style="margin-top:14px">Resolusi Export (DPI)</div>' +
+          seg(
+            'bdpi',
+            [
+              ['300', '300 DPI'],
+              ['600', '600 DPI'],
+              ['800', '800 DPI'],
+              ['c', 'Custom'],
+            ],
+            '800'
+          ) +
+          '<input type="number" id="mbCd" min="72" max="1200" value="800" placeholder="72–1200" style="margin-top:8px" hidden>' +
+          '<div class="lbl">Preset Kualitas</div>' +
+          seg(
+            'bq',
+            [
+              ['low', 'Low'],
+              ['medium', 'Medium'],
+              ['high', 'High'],
+            ],
+            'high'
+          ) +
+          '<div class="lbl">Mode Export</div>' +
+          seg(
+            'bloss',
+            [
+              ['1', 'Lossless PNG'],
+              ['0', 'Kompresi Sesuai Preset'],
+            ],
+            '1'
+          ) +
+          '<div class="lbl">Color Mode</div>' +
+          seg(
+            'bcol',
+            [
+              ['rgb', 'RGB'],
+              ['grayscale', 'Grayscale'],
+            ],
+            'rgb'
+          ),
+        onseg: (mOv, k, v) => {
+          if (k === 'bdpi') {
+            const c = mOv.querySelector<HTMLInputElement>('#mbCd')!;
+            c.hidden = v !== 'c';
+            if (v === 'c') c.focus();
+          } else if (k === 'bq') {
+            const lossBtns = mOv.querySelectorAll<HTMLElement>('.seg[data-k="bloss"] .b');
+            const autoLoss = v === 'high' ? '1' : '0';
+            lossBtns.forEach((b) => b.classList.toggle('on', b.dataset.v === autoLoss));
+          }
+        },
+        ok: (mOv) => {
+          const dv = sv(mOv, 'bdpi');
+          const dpiVal =
+            dv === 'c' ? Math.round(+mOv.querySelector<HTMLInputElement>('#mbCd')!.value) : +dv;
+          if (!(dpiVal >= 72 && dpiVal <= 1200)) return 'DPI custom harus antara 72 dan 1200.';
+          const qVal = (normalizeQualityPreset(sv(mOv, 'bq')) || 'high') as FotoweQualityPreset;
+          const losslessVal = sv(mOv, 'bloss') === '1';
+          const colorVal: FotoweColorMode = sv(mOv, 'bcol') === 'grayscale' ? 'grayscale' : 'rgb';
+
+          isBatchActionRunning = true;
+          updateBatchSelectionUI();
+          setHomeBarLoading(true);
+          const qualBtn = $('batchQualBtn') as HTMLButtonElement | null;
+          if (qualBtn) qualBtn.textContent = 'Menyimpan…';
+          fotoweApi
+            .batchUpdateProjectSettings(
+              selectedIds,
+              {
+                dpi: dpiVal,
+                quality_preset: qVal,
+                lossless_export: losslessVal,
+                color_mode: colorVal,
+              },
+              resolveCurrentUser()
+            )
+            .then(async (res) => {
+              if (disposed) return;
+              res.updated.forEach((u) => {
+                u.dpi = dpiVal;
+                u.quality_preset = qVal;
+                u.lossless_export = losslessVal;
+                u.colorMode = colorVal;
+                u.color_mode = colorVal;
+                applyUpdatedSummaryToState(u);
+              });
+              if (res.failed.length > 0) {
+                toast(
+                  `${res.updated.length} project diperbarui, ${res.failed.length} gagal.`,
+                  'err',
+                  { durationMs: 5000 }
+                );
+              } else {
+                toast(
+                  `${res.updated.length} project diatur ke ${dpiVal} DPI · ${qVal.toUpperCase()} (${colorVal.toUpperCase()}).`
+                );
+              }
+              await refreshList({ silent: true, forceRefresh: true });
+            })
+            .catch((err: any) => {
+              if (!disposed) {
+                toast(
+                  formatFotoweError(err, 'Gagal memperbarui pengaturan kualitas project.'),
+                  'err'
+                );
+              }
+            })
+            .finally(() => {
+              isBatchActionRunning = false;
+              selectedProjectIds.clear();
+              if (qualBtn) qualBtn.textContent = 'DPI / Kualitas';
+              setHomeBarLoading(isLoadingList);
+              if (!disposed) {
+                renderProjects();
+                updateBatchSelectionUI();
+              }
+            });
+        },
+      });
+    }
+
     function renderProjects() {
       if (disposed) return;
       const sec = $('pj');
@@ -4157,22 +4630,14 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       sec.hidden = false;
       setHomeBarLoading(isLoadingList);
 
-      const allVisibleProjects = plist.filter((p) => !isEmptyUntitledProject(p));
+      const { allVisibleProjects, visibleProjects } = getVisibleHomeProjects();
       renderFolderBar(allVisibleProjects);
-
-      const visibleProjects =
-        selectedFolderFilter === 'all'
-          ? allVisibleProjects
-          : selectedFolderFilter === 'none'
-          ? allVisibleProjects.filter((p) => !normalizeFolderId(p.folder_id))
-          : allVisibleProjects.filter(
-              (p) => normalizeFolderId(p.folder_id) === selectedFolderFilter
-            );
 
       if (isLoadingList && !allVisibleProjects.length) {
         stateEl.hidden = false;
         stateEl.className = 'pj-status-box';
         stateEl.innerHTML = '<span>Memuat daftar project tersimpan dari server…</span>';
+        updateBatchSelectionUI();
         return;
       }
 
@@ -4189,6 +4654,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         retryBtn.onclick = () => refreshList({ silent: false, forceRefresh: true });
         stateEl.appendChild(msgSpan);
         stateEl.appendChild(retryBtn);
+        updateBatchSelectionUI();
         return;
       }
 
@@ -4196,6 +4662,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         stateEl.hidden = false;
         stateEl.className = 'pj-status-box';
         stateEl.innerHTML = '<span>Belum ada project tersimpan untuk akun ini</span>';
+        updateBatchSelectionUI();
         return;
       }
 
@@ -4203,6 +4670,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         stateEl.hidden = false;
         stateEl.className = 'pj-status-box';
         stateEl.innerHTML = '<span>Tidak ada project di folder ini</span>';
+        updateBatchSelectionUI();
         return;
       }
 
@@ -4353,11 +4821,17 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       }
 
       visibleProjects.forEach((r) => {
+        const pid = String(r.id);
+        const isChecked = selectedProjectIds.has(pid);
         const d = document.createElement('div');
-        d.className = 'tc pjc';
+        d.className = 'tc pjc' + (isChecked ? ' is-selected' : '');
+        d.dataset.pid = pid;
         d.tabIndex = 0;
 
         d.innerHTML =
+          `<button type="button" class="pjc-check${isChecked ? ' is-checked' : ''}" role="checkbox" aria-checked="${isChecked ? 'true' : 'false'}" title="Pilih project" aria-label="Pilih project">` +
+          '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>' +
+          '</button>' +
           '<button type="button" class="b pd pd-more" title="Opsi project" aria-label="Opsi project">⋮</button>' +
           '<div class="ill"></div>' +
           '<div class="tn"></div><div class="td"></div><div class="tf"><span></span><span class="go">Buka →</span></div>';
@@ -4382,6 +4856,20 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         d.querySelector('.tf span')!.textContent =
           `${r.dpi || 300} DPI · ${cardColorLabel} · ${roleLabel(r)}`;
 
+        const checkBtn = d.querySelector('.pjc-check') as HTMLButtonElement | null;
+        if (checkBtn) {
+          checkBtn.onclick = (e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            if (selectedProjectIds.has(pid)) {
+              selectedProjectIds.delete(pid);
+            } else {
+              selectedProjectIds.add(pid);
+            }
+            updateBatchSelectionUI();
+          };
+        }
+
         d.onclick = () => openProject(r.id);
         d.onkeydown = (e) => {
           if (e.key === 'Enter' && e.target === d) openProject(r.id);
@@ -4402,6 +4890,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         }
         g.appendChild(d);
       });
+
+      updateBatchSelectionUI();
     }
 
     /* ---- Modals ---- */
@@ -4617,7 +5107,9 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             permissions: [],
             isRemotePersisted: false,
           };
-          dirtyProjects.set(String(proj.id), proj);
+          if (!isEmptyNewPasFotoBaruProj(proj)) {
+            dirtyProjects.set(String(proj.id), proj);
+          }
           useAb(0);
           savedSig = null;
           if (isEditorHash()) route();
@@ -4716,6 +5208,14 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           setSaveBarLoading(true);
 
           if (!currentProjectId) {
+            if (isEmptyNewPasFotoBaruProj(targetProj)) {
+              setSaveBarLoading(Boolean(activeSavePromise));
+              toast(
+                'Tambahkan minimal 1 foto atau ubah nama project terlebih dahulu sebelum membagikan.',
+                'err'
+              );
+              return;
+            }
             // Project belum tersimpan ke server: jalankan Save Project terlebih dahulu beserta izin aksesnya
             saveProject(false, { suppressToast: true })
               .then((savedOk) => {
@@ -4962,11 +5462,15 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           ab!.name = nm;
           renderStrip();
           ui();
-          saveProject(false, { suppressToast: true }).then((ok) => {
-            if (!disposed && ok) {
-              toast('Nama artboard diganti.');
-            }
-          });
+          if (getActiveProjectId(proj)) {
+            saveProject(false, { suppressToast: true }).then((ok) => {
+              if (!disposed && ok) {
+                toast('Nama artboard diganti.');
+              }
+            });
+          } else {
+            toast('Nama artboard diganti.');
+          }
         },
       });
       (m.querySelector('#mn') as HTMLInputElement).value = ab!.name;
@@ -5099,6 +5603,42 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     if (pjRefreshBtn) pjRefreshBtn.onclick = () => refreshList({ silent: false, forceRefresh: true });
     const pjSaveAllBtn = $('pjSaveAll');
     if (pjSaveAllBtn) pjSaveAllBtn.onclick = () => saveAllPendingProjects();
+    const pjSelectAllBtn = $('pjSelectAll');
+    if (pjSelectAllBtn) {
+      pjSelectAllBtn.onclick = () => {
+        const { visibleProjects } = getVisibleHomeProjects();
+        if (!visibleProjects.length) return;
+        const allSelected = visibleProjects.every((p) => selectedProjectIds.has(String(p.id)));
+        if (allSelected) {
+          visibleProjects.forEach((p) => selectedProjectIds.delete(String(p.id)));
+        } else {
+          visibleProjects.forEach((p) => selectedProjectIds.add(String(p.id)));
+        }
+        updateBatchSelectionUI();
+      };
+    }
+    const pjClearSelBtn = $('pjClearSel');
+    if (pjClearSelBtn) {
+      pjClearSelBtn.onclick = () => {
+        selectedProjectIds.clear();
+        updateBatchSelectionUI();
+      };
+    }
+    const batchMoveBtnEl = $('batchMoveBtn');
+    if (batchMoveBtnEl) batchMoveBtnEl.onclick = openBatchMoveFolderModal;
+    const batchDupBtnEl = $('batchDupBtn');
+    if (batchDupBtnEl) batchDupBtnEl.onclick = runBatchDuplicate;
+    const batchQualBtnEl = $('batchQualBtn');
+    if (batchQualBtnEl) batchQualBtnEl.onclick = openBatchQualityModal;
+    const batchDelBtnEl = $('batchDelBtn');
+    if (batchDelBtnEl) batchDelBtnEl.onclick = runBatchDelete;
+    const batchCancelBtnEl = $('batchCancelBtn');
+    if (batchCancelBtnEl) {
+      batchCancelBtnEl.onclick = () => {
+        selectedProjectIds.clear();
+        updateBatchSelectionUI();
+      };
+    }
 
     function openGalleryModal(mode: 'home' | 'editor') {
       if (disposed) return;
@@ -5251,6 +5791,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       if (isEditorHash() && proj) {
         if (st.a >= cur().n) st.a = 0;
         swap('editor', 'home');
+        updateBatchSelectionUI();
         $('editor').classList.toggle('gray', proj.colorMode === 'grayscale');
         restoreEditorActionButtons();
         setup();
@@ -5270,7 +5811,12 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         return;
       } else {
         if (proj) {
-          if (canModify() && (!proj.isRemotePersisted || savedSig !== sig())) {
+          if (
+            canModify() &&
+            proj.artboards.length > 0 &&
+            !isEmptyNewPasFotoBaruProj(proj) &&
+            (!proj.isRemotePersisted || savedSig !== sig())
+          ) {
             dirtyProjects.set(String(proj.id), proj);
           }
           refreshList({ silent: true });
@@ -5525,6 +6071,24 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
                 >
                   Segarkan
                 </button>
+                <button
+                  type="button"
+                  className="b"
+                  id="pjSelectAll"
+                  style={{ height: 30, fontSize: 11, padding: '0 12px' }}
+                  hidden
+                >
+                  Pilih Semua
+                </button>
+                <button
+                  type="button"
+                  className="b"
+                  id="pjClearSel"
+                  style={{ height: 30, fontSize: 11, padding: '0 12px' }}
+                  hidden
+                >
+                  Batal Pilih
+                </button>
               </div>
             </div>
             <div
@@ -5543,6 +6107,26 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             Template baru
           </div>
           <div className="grid" id="tg" />
+          <div id="pjBatchBar" className="fotowe-batch-bar" role="region" aria-label="Aksi massal project" hidden>
+            <span id="pjBatchCount" className="batch-count">
+              0 project dipilih
+            </span>
+            <button type="button" className="batch-btn" id="batchMoveBtn">
+              Pindah Folder
+            </button>
+            <button type="button" className="batch-btn" id="batchDupBtn">
+              Duplikat
+            </button>
+            <button type="button" className="batch-btn" id="batchQualBtn">
+              DPI / Kualitas
+            </button>
+            <button type="button" className="batch-btn is-danger" id="batchDelBtn">
+              Hapus Terpilih
+            </button>
+            <button type="button" className="batch-btn is-ghost" id="batchCancelBtn">
+              Batal Pilih
+            </button>
+          </div>
         </section>
 
         <section id="editor" hidden>

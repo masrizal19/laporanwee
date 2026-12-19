@@ -1117,6 +1117,72 @@ export function isPlaceholderProjectName(val: unknown): boolean {
   return !clean || clean === 'project tanpa nama';
 }
 
+export function isValidServerProjectId(rawId: unknown): boolean {
+  if (rawId === undefined || rawId === null) return false;
+  const clean = String(rawId).trim();
+  if (!clean || clean === '0') return false;
+  const lower = clean.toLowerCase();
+  if (lower === 'null' || lower === 'undefined' || lower === 'nan') return false;
+  if (/^(?:ftw_|migr_|backup_|local_|tmp_)/i.test(clean)) return false;
+  return true;
+}
+
+export function isEmptyDummyProject(raw: {
+  id?: unknown;
+  dbId?: unknown;
+  project_id?: unknown;
+  name?: string | null;
+  nama?: string | null;
+  title?: string | null;
+  judul?: string | null;
+  n?: number | null;
+  artboard_count?: number | null;
+  photos?: number | null;
+  photo_count?: number | null;
+}): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const normName = String(raw.name ?? raw.nama ?? raw.title ?? raw.judul ?? '')
+    .trim()
+    .toLowerCase();
+  const abCount = Number(raw.n ?? raw.artboard_count ?? 1) || 1;
+  const photoCount = Number(raw.photos ?? raw.photo_count ?? 0) || 0;
+  const hasValidId =
+    isValidServerProjectId(raw.dbId) ||
+    isValidServerProjectId(raw.id) ||
+    isValidServerProjectId(raw.project_id);
+
+  if (
+    !hasValidId &&
+    (normName === 'pas foto baru' ||
+      !normName ||
+      normName === 'project tanpa nama' ||
+      normName === 'untitled' ||
+      normName === 'untitled project') &&
+    abCount <= 1 &&
+    photoCount <= 0
+  ) {
+    return true;
+  }
+  if (
+    !hasValidId &&
+    (normName === 'project tanpa nama' || normName === 'untitled' || normName === 'untitled project') &&
+    photoCount <= 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isNewEmptyPasFotoBaru(
+  name: unknown,
+  photoCount: number,
+  wireId: string | number | null | undefined
+): boolean {
+  if (isValidServerProjectId(wireId)) return false;
+  const normName = String(name ?? '').trim().toLowerCase();
+  return normName === 'pas foto baru' && (Number(photoCount) || 0) <= 0;
+}
+
 export function resolveProjectName(raw: any, projectId?: string | number | null): string {
   const parsedData = parseJsonObject(raw?.data);
   const candidates = [
@@ -1456,6 +1522,8 @@ async function fetchJsonWithFallback(
 
 export interface FotoweSaveProjectPayload {
   id: string | number;
+  dbId?: string | number;
+  db_id?: string | number;
   project_id?: string | number;
   user_id?: number;
   email?: string;
@@ -1512,11 +1580,9 @@ export interface FotoweUpdatePermissionsPayload {
 
 function pickValidProjectId(...candidates: any[]): string | number {
   for (const cand of candidates) {
-    if (cand !== undefined && cand !== null) {
+    if (isValidServerProjectId(cand)) {
       const clean = String(cand).trim();
-      if (clean !== '' && clean !== '0') {
-        return /^\d+$/.test(clean) ? Number(clean) : clean;
-      }
+      return /^\d+$/.test(clean) ? Number(clean) : clean;
     }
   }
   return 0;
@@ -1586,7 +1652,9 @@ function readLightListStorageCache(): ProjectListCacheEntry | null {
     const items = Array.isArray(parsed?.items) ? parsed.items : [];
     if (!items.length) return null;
     return {
-      data: items.map((item: any) => normalizeProjectSummary(item)),
+      data: items
+        .map((item: any) => normalizeProjectSummary(item))
+        .filter((p: FotoweProjectSummary) => Boolean(p.id) && !isEmptyDummyProject(p)),
       timestamp: Number(parsed?.timestamp) || 0,
     };
   } catch {
@@ -1676,7 +1744,7 @@ export const fotoweApi = {
         const usersMap = extractUsersMapFromEnvelope(json);
         const normalized = rawList
           .map((item: any) => normalizeProjectSummary(item, json, userOverride, usersMap))
-          .filter((p: FotoweProjectSummary) => Boolean(p.id));
+          .filter((p: FotoweProjectSummary) => Boolean(p.id) && !isEmptyDummyProject(p));
 
         // Do not wipe out cached cross-user projects if server temporarily returns empty while cache exists unless explicit empty
         if (normalized.length > 0) {
@@ -1829,7 +1897,16 @@ export const fotoweApi = {
     userOverride?: Partial<FotoweCurrentUser> | null
   ): Promise<FotoweProjectSummary> {
     const user = getCurrentFotoweUser(userOverride);
-    const { isRemotePersisted, isOwner, pages: _ignoredPages, thumbnail: _ignoredThumb, thumbnail_data: _ignoredThumbData, ...restPayload } = payload;
+    const {
+      isRemotePersisted,
+      isOwner,
+      dbId: _ignoredDbId,
+      db_id: _ignoredDbIdSnake,
+      pages: _ignoredPages,
+      thumbnail: _ignoredThumb,
+      thumbnail_data: _ignoredThumbData,
+      ...restPayload
+    } = payload;
     const normalizedColorMode: FotoweColorMode =
       normalizeColorModeValue(payload.colorMode ?? payload.color_mode ?? payload.color) || 'rgb';
     const fullArtboards = Array.isArray(payload.artboards) ? payload.artboards : [];
@@ -1841,7 +1918,21 @@ export const fotoweApi = {
       countFilledSlotsInArtboards(fullArtboards).count,
       Number(payload.photo_count || 0) || 0
     );
-    const safeWireId = isRemotePersisted ? pickValidProjectId(payload.id, payload.project_id) : 0;
+    const candidateServerId = pickValidProjectId(
+      payload.dbId,
+      payload.db_id,
+      payload.id,
+      payload.project_id
+    );
+    const safeWireId =
+      isRemotePersisted || isValidServerProjectId(candidateServerId)
+        ? candidateServerId
+        : 0;
+    if (isNewEmptyPasFotoBaru(payload.name, computedPhotoCount, safeWireId)) {
+      throw new Error(
+        'Project baru kosong ("Pas Foto Baru" dengan 0 foto) tidak dapat disimpan otomatis.'
+      );
+    }
     const parsedCanvas = parseJsonObject(payload.canvas_json);
     const paperSize = String(
       payload.paper_size ||
@@ -1889,6 +1980,8 @@ export const fotoweApi = {
       JSON.stringify({
         ...restPayload,
         id: safeWireId,
+        dbId: safeWireId,
+        db_id: safeWireId,
         project_id: safeWireId,
         user_id: resolvedUserId,
         email: resolvedEmail,
@@ -2460,6 +2553,279 @@ export const fotoweApi = {
     return normalizeProjectSummary(mergedRaw, json, userOverride);
   },
 
+  async batchDeleteProjects(
+    projectIds: Array<string | number>,
+    userOverride?: Partial<FotoweCurrentUser> | null
+  ): Promise<{ succeededIds: string[]; failed: Array<{ id: string; error: string }> }> {
+    const uniqueIds = Array.from(
+      new Set(
+        projectIds
+          .map((id) => String(id ?? '').trim())
+          .filter((id) => isValidServerProjectId(id))
+      )
+    );
+    const succeededIds: string[] = [];
+    const failed: Array<{ id: string; error: string }> = [];
+
+    const tasks = uniqueIds.map((pid) => async () => {
+      try {
+        await this.deleteProject(pid, userOverride);
+        succeededIds.push(pid);
+      } catch (err: any) {
+        failed.push({
+          id: pid,
+          error: formatFotoweError(err, 'Gagal menghapus project.'),
+        });
+      }
+    });
+
+    await runWithConcurrency(tasks, FOTOWE_MAX_CONCURRENCY);
+    invalidateFotoweProjectListCache();
+    return { succeededIds, failed };
+  },
+
+  async batchUpdateProjectSettings(
+    projectIds: Array<string | number>,
+    settings: {
+      dpi?: number;
+      quality_preset?: FotoweQualityPreset;
+      color_mode?: FotoweColorMode;
+      lossless_export?: boolean;
+      folder_id?: string | number | null;
+    },
+    userOverride?: Partial<FotoweCurrentUser> | null
+  ): Promise<{ updated: FotoweProjectSummary[]; failed: Array<{ id: string; error: string }> }> {
+    const uniqueIds = Array.from(
+      new Set(
+        projectIds
+          .map((id) => String(id ?? '').trim())
+          .filter((id) => isValidServerProjectId(id))
+      )
+    );
+    const updated: FotoweProjectSummary[] = [];
+    const failed: Array<{ id: string; error: string }> = [];
+
+    const tasks = uniqueIds.map((pid) => async () => {
+      try {
+        const res = await this.updateProjectSettings(
+          {
+            id: pid,
+            ...settings,
+          },
+          userOverride
+        );
+        updated.push(res);
+      } catch (err: any) {
+        failed.push({
+          id: pid,
+          error: formatFotoweError(err, 'Gagal memperbarui pengaturan project.'),
+        });
+      }
+    });
+
+    await runWithConcurrency(tasks, FOTOWE_MAX_CONCURRENCY);
+    invalidateFotoweProjectListCache();
+    return { updated, failed };
+  },
+
+  async duplicateProject(
+    source: string | FotoweProjectSummary,
+    userOverride?: Partial<FotoweCurrentUser> | null
+  ): Promise<FotoweProjectSummary> {
+    const user = getCurrentFotoweUser(userOverride);
+    const projectId = typeof source === 'string' ? source : source.id;
+    if (!isValidServerProjectId(projectId)) {
+      throw new Error('ID project tidak valid untuk diduplikasi.');
+    }
+
+    const detail = await this.getProjectDetail(String(projectId), userOverride);
+    const baseName = resolveProjectName(detail, detail.id);
+    const copyName = `${baseName} (Salinan)`;
+    const clonedArtboards: FotoweArtboardPayload[] = (detail.artboards || []).map((ab, abIdx) => ({
+      id: `ab_${Date.now().toString(36)}_${abIdx + 1}_${Math.random().toString(36).slice(2, 6)}`,
+      name: ab.name || `Artboard ${abIdx + 1}`,
+      t: ab.t || detail.paperSize || '4R',
+      s: typeof ab.s === 'number' ? ab.s : 1,
+      a: typeof ab.a === 'number' ? ab.a : 0,
+      slots: (ab.slots || []).map((sl, slIdx) => {
+        const remoteUrl = normalizeAssetUrl(
+          sl.photo_url ?? sl.photoUrl ?? sl.imageUrl ?? sl.url ?? sl.src ?? null
+        );
+        const isDevice = (sl.source_type || (sl.wedrive_file_id ? 'wedrive' : 'device')) === 'device';
+        const dataFallback =
+          isDevice && !remoteUrl && typeof sl.data_url === 'string' && sl.data_url.startsWith('data:image/')
+            ? sl.data_url
+            : undefined;
+        return {
+          ...sl,
+          slot_index: typeof sl.slot_index === 'number' ? sl.slot_index : slIdx,
+          source_type: isDevice ? 'device' : 'wedrive',
+          photo_url: remoteUrl || dataFallback || null,
+          url: remoteUrl || dataFallback || null,
+          imageUrl: remoteUrl || dataFallback || null,
+          cors_url: sl.cors_url ?? remoteUrl,
+          thumb_url: sl.thumb_url ?? remoteUrl,
+          ...(dataFallback ? { data_url: dataFallback } : { data_url: undefined }),
+        };
+      }),
+    }));
+
+    if (clonedArtboards.length === 0) {
+      throw new Error('Artboard project kosong sehingga tidak dapat diduplikasi.');
+    }
+
+    // Build isolated FOTOWE images[] references preserving source_type ("device" | "wedrive"), wedrive_file_id, url
+    const isolatedImages: FotoweProjectImageEntry[] = [];
+    const seenImgKeys = new Map<string, number>();
+    clonedArtboards.forEach((ab) => {
+      ab.slots.forEach((sl) => {
+        if (sl.status !== 'filled') return;
+        const remoteUrl = normalizeAssetUrl(sl.photo_url ?? sl.url ?? null);
+        const sourceType: 'device' | 'wedrive' =
+          sl.source_type === 'wedrive' || sl.wedrive_file_id ? 'wedrive' : 'device';
+        const key = sl.wedrive_file_id
+          ? `wd:${String(sl.wedrive_file_id)}`
+          : sl.photo_id
+          ? `pid:${String(sl.photo_id)}`
+          : remoteUrl
+          ? `url:${remoteUrl}`
+          : `slot:${ab.id}:${sl.slot_index}`;
+        let imIdx = seenImgKeys.get(key);
+        if (imIdx === undefined) {
+          imIdx = isolatedImages.length;
+          seenImgKeys.set(key, imIdx);
+          isolatedImages.push({
+            im: imIdx,
+            source_type: sourceType,
+            wedrive_file_id: sl.wedrive_file_id ?? null,
+            photo_id: sl.photo_id ?? null,
+            url: remoteUrl,
+            path: sl.path ?? null,
+            name: sl.name || 'foto.jpg',
+            file_size: sl.file_size || 0,
+            ...(sourceType === 'device' && !remoteUrl && sl.data_url
+              ? { data_url: sl.data_url }
+              : {}),
+          });
+        }
+        sl.im = imIdx;
+      });
+    });
+
+    const paperSize = detail.paperSize || clonedArtboards[0]?.t || '4R';
+    const dpi = detail.dpi || 300;
+    const qPreset: FotoweQualityPreset = detail.quality_preset || detail.qualityPreset || 'high';
+    const losslessFlag =
+      typeof (detail.lossless_export ?? detail.losslessExport) === 'boolean'
+        ? Boolean(detail.lossless_export ?? detail.losslessExport)
+        : qPreset === 'high';
+    const colorMode: FotoweColorMode = detail.color_mode || detail.colorMode || 'rgb';
+    const folderId = normalizeFolderId(detail.folder_id ?? detail.folderId ?? null);
+    const { count: computedPhotos } = countFilledSlotsInArtboards(clonedArtboards);
+    const photoCount = Math.max(computedPhotos, detail.photos || 0);
+
+    const canvasJsonPayload: FotoweCanvasJsonPayload = {
+      paperSize,
+      dpi,
+      quality_preset: qPreset,
+      qualityPreset: qPreset,
+      lossless_export: losslessFlag,
+      losslessExport: losslessFlag,
+      folder_id: folderId,
+      colorMode,
+      color_mode: colorMode,
+      visibility: detail.visibility === 'private' ? 'private' : 'workspace',
+      shared_editors: detail.shared_editors || [],
+      permissions: detail.permissions || [],
+      artboards: clonedArtboards,
+      images: isolatedImages,
+    };
+
+    return this.saveProject(
+      {
+        id: 0,
+        dbId: 0,
+        project_id: 0,
+        isRemotePersisted: false,
+        user_id: user.id || 0,
+        email: user.email || '',
+        owner_user_id: user.id || detail.owner_user_id || 0,
+        owner_email: user.email || detail.owner_email || '',
+        owner_name: user.full_name || user.name || detail.owner_name || '',
+        title: copyName,
+        name: copyName,
+        explicit_save: true,
+        W: Math.round((152.4 * dpi) / 25.4),
+        H: Math.round((101.6 * dpi) / 25.4),
+        dpi,
+        quality_preset: qPreset,
+        lossless_export: losslessFlag,
+        folder_id: folderId,
+        unit: 'mm',
+        bg: '#ffffff',
+        visibility: detail.visibility === 'private' ? 'private' : 'workspace',
+        shared_editors: detail.shared_editors || [],
+        pp: {
+          template: paperSize,
+          sizeIndex: clonedArtboards[0]?.s ?? 1,
+          activeSlot: clonedArtboards[0]?.a ?? 0,
+          color: colorMode,
+          colorMode,
+          color_mode: colorMode,
+          paperSize,
+          dpi,
+          quality_preset: qPreset,
+          lossless_export: losslessFlag,
+          folder_id: folderId,
+        },
+        color: colorMode,
+        colorMode,
+        color_mode: colorMode,
+        paper_size: paperSize,
+        paperSize,
+        artboard_count: clonedArtboards.length,
+        photo_count: photoCount,
+        canvas_json: canvasJsonPayload,
+        active: 0,
+        thumbnail_url: detail.thumbnail_url ?? null,
+        artboards: clonedArtboards,
+        images: isolatedImages,
+        permissions: detail.permissions || [],
+      },
+      userOverride
+    );
+  },
+
+  async batchDuplicateProjects(
+    projectIds: Array<string | number>,
+    userOverride?: Partial<FotoweCurrentUser> | null
+  ): Promise<{ duplicated: FotoweProjectSummary[]; failed: Array<{ id: string; error: string }> }> {
+    const uniqueIds = Array.from(
+      new Set(
+        projectIds
+          .map((id) => String(id ?? '').trim())
+          .filter((id) => isValidServerProjectId(id))
+      )
+    );
+    const duplicated: FotoweProjectSummary[] = [];
+    const failed: Array<{ id: string; error: string }> = [];
+
+    for (const pid of uniqueIds) {
+      try {
+        const res = await this.duplicateProject(pid, userOverride);
+        duplicated.push(res);
+      } catch (err: any) {
+        failed.push({
+          id: pid,
+          error: formatFotoweError(err, 'Gagal menduplikasi project.'),
+        });
+      }
+    }
+
+    invalidateFotoweProjectListCache();
+    return { duplicated, failed };
+  },
+
   async uploadPhoto(
     blob: Blob,
     fileName: string,
@@ -2947,6 +3313,29 @@ export async function migrateIndexedDbProjects(
       for (const entry of entries) {
         const raw = entry.value;
         if (!raw || typeof raw !== 'object') continue;
+
+        const rawAbCheck = Array.isArray(raw.artboards)
+          ? raw.artboards
+          : Array.isArray(raw.slots)
+          ? [{ slots: raw.slots }]
+          : [];
+        const rawFilledCount = countFilledSlotsInArtboards(rawAbCheck).count;
+        const isEmptyDummyEntry =
+          isEmptyDummyProject({
+            id: raw.id,
+            dbId: raw.dbId,
+            project_id: raw.project_id,
+            name: raw.name ?? raw.title ?? raw.nama,
+            n: rawAbCheck.length || 1,
+            photos: rawFilledCount,
+          }) ||
+          (String(raw.name ?? raw.title ?? '').trim().toLowerCase() === 'pas foto baru' &&
+            rawFilledCount === 0 &&
+            !isValidServerProjectId(raw.dbId ?? raw.id));
+        if (isEmptyDummyEntry) {
+          await deleteEntryFromStore(db, entry.key);
+          continue;
+        }
 
         if (raw.isLocalBackup === true && Array.isArray(raw.artboards) && raw.artboards.length > 0) {
           try {
