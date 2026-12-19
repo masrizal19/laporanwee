@@ -1402,20 +1402,27 @@ function isDedupEligibleUrl(url: string): boolean {
 
 function extractJsonErrorDetail(json: any, text?: string): string {
   if (json && typeof json === 'object') {
-    const candidates = [
+    const primaryMsg = [
       json.message,
       json.error,
       json.detail,
       json.msg,
-      json.reason,
       json.data?.message,
       json.data?.error,
       json.data?.detail,
-    ];
-    for (const c of candidates) {
-      if (typeof c === 'string' && c.trim()) {
-        return c.trim();
-      }
+    ].find((c) => typeof c === 'string' && c.trim());
+    const reasonStr = [json.reason, json.data?.reason].find(
+      (c) => typeof c === 'string' && c.trim()
+    );
+    if (primaryMsg) {
+      const cleanPrimary = String(primaryMsg).trim();
+      const cleanReason = reasonStr ? String(reasonStr).trim() : '';
+      return cleanReason && !cleanPrimary.includes(cleanReason)
+        ? `${cleanPrimary} (${cleanReason})`
+        : cleanPrimary;
+    }
+    if (reasonStr) {
+      return String(reasonStr).trim();
     }
     if (Array.isArray(json.errors) && json.errors.length > 0) {
       const joined = json.errors
@@ -1519,7 +1526,15 @@ async function fetchJsonWithFallback(
           throw err;
         }
 
-        if (json && 'success' in json && json.success !== true) {
+        const hasExplicitFailure =
+          Boolean(json && typeof json === 'object') &&
+          (('success' in json && json.success !== true) ||
+            ('ok' in json && json.ok === false) ||
+            (typeof json.status === 'string' && /^(?:error|fail|failed)$/i.test(json.status.trim())) ||
+            (typeof json.error === 'string' && json.error.trim().length > 0 && json.success !== true) ||
+            (/koneksi db gagal/i.test(jsonDetail) && json.success !== true));
+
+        if (hasExplicitFailure) {
           const errMsg = jsonDetail || 'Permintaan ke server FOTOWE gagal.';
           if (jsonDetail && !detailedJsonErrors.includes(jsonDetail)) {
             detailedJsonErrors.push(jsonDetail);
@@ -1536,10 +1551,22 @@ async function fetchJsonWithFallback(
           throw err;
         }
 
-        // Guard against unexpected HTML 200 fallback pages when another API path exists
-        if (json === null && text.trim().startsWith('<') && hasNext) {
-          lastError = new Error('Respons server FOTOWE tidak valid.');
-          continue;
+        // Guard against unexpected HTML or plain-text DB failure on HTTP 200
+        const trimmedText = text.trim();
+        if (json === null && (trimmedText.startsWith('<') || /koneksi db gagal/i.test(trimmedText))) {
+          const rawPlainErr = trimmedText.startsWith('<')
+            ? 'Respons server FOTOWE tidak valid.'
+            : trimmedText;
+          if (!trimmedText.startsWith('<') && !detailedJsonErrors.includes(rawPlainErr)) {
+            detailedJsonErrors.push(rawPlainErr);
+          }
+          if (hasNext) {
+            lastError = new Error(rawPlainErr);
+            continue;
+          }
+          if (!trimmedText.startsWith('<')) {
+            throw new Error(detailedJsonErrors.join(' | ') || rawPlainErr);
+          }
         }
 
         return { res, json };

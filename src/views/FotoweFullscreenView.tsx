@@ -4052,6 +4052,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             const mergedSummary: FotoweProjectSummary = {
               ...existingEntry,
               ...updated,
+              id: targetId,
               n: updated.artboards?.length || existingEntry.n || updated.n || 1,
               photos:
                 (updated.photos && updated.photos > 0 ? updated.photos : existingEntry.photos) ?? 0,
