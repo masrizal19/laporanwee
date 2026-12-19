@@ -379,55 +379,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     let activeContextMenuCleanup: (() => void) | null = null;
     const selectedProjectIds = new Set<string>();
     let isBatchActionRunning = false;
-    const recentSettingsOverrides = new Map<
-      string,
-      { patch: Partial<FotoweProjectSummary>; expiresAt: number }
-    >();
-
-    function recordRecentSettingsOverride(
-      projectId: string | number,
-      patch: Partial<FotoweProjectSummary>
-    ) {
-      const key = String(projectId ?? '').trim();
-      if (!key) return;
-      const prev = recentSettingsOverrides.get(key);
-      const mergedPatch: Partial<FotoweProjectSummary> = {
-        ...(prev && prev.expiresAt > Date.now() ? prev.patch : {}),
-        ...patch,
-      };
-      recentSettingsOverrides.set(key, {
-        patch: mergedPatch,
-        expiresAt: Date.now() + 90_000,
-      });
-    }
-
-    function applyRecentSettingsOverrides(items: FotoweProjectSummary[]): FotoweProjectSummary[] {
-      const now = Date.now();
-      Array.from(recentSettingsOverrides.entries()).forEach(([k, entry]) => {
-        if (entry.expiresAt <= now) recentSettingsOverrides.delete(k);
-      });
-      if (recentSettingsOverrides.size === 0) return items;
-      return items.map((item) => {
-        const entry = recentSettingsOverrides.get(String(item.id));
-        if (!entry || entry.expiresAt <= now) return item;
-        const p = entry.patch;
-        const nextFolderId = p.folder_id !== undefined ? p.folder_id : item.folder_id;
-        const resolvedFolderName =
-          p.folder_name !== undefined
-            ? p.folder_name
-            : nextFolderId
-            ? foldersList.find((f) => String(f.id) === String(nextFolderId))?.name ?? item.folder_name ?? null
-            : null;
-        return {
-          ...item,
-          ...p,
-          folder_id: nextFolderId,
-          folderId: nextFolderId,
-          folder_name: resolvedFolderName,
-          folderName: resolvedFolderName,
-        };
-      });
-    }
 
     function isEditorHash(hash = window.location.hash): boolean {
       return /^#editor(?:[#/?].*)?$/i.test(String(hash || '').trim());
@@ -3692,13 +3643,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
     function applyUpdatedSummaryToState(updated: FotoweProjectSummary) {
       upsertSummary(updated);
-      const updatedId = String(updated.id ?? '').trim();
-      if (
-        proj &&
-        (String(proj.id) === updatedId ||
-          (proj.dbId && String(proj.dbId) === updatedId) ||
-          String(getActiveProjectId(proj) || '') === updatedId)
-      ) {
+      if (proj && String(proj.id) === String(updated.id)) {
         proj.name = updated.name || proj.name;
         if (updated.dpi) proj.dpi = updated.dpi;
         if (updated.quality_preset) proj.qualityPreset = updated.quality_preset;
@@ -3716,12 +3661,9 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     }
 
     function openCreateFolderModal(targetProjSummary?: FotoweProjectSummary | null) {
-      const targetSnapshot: FotoweProjectSummary | null = targetProjSummary
-        ? { ...targetProjSummary }
-        : null;
       closeContextMenu();
-      const moveCheckHtml = targetSnapshot
-        ? `<label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px;font-weight:600;color:var(--ink);cursor:pointer"><input type="checkbox" id="mvAfterCreate" checked><span>Pindahkan “${esc(resolveProjectName(targetSnapshot, targetSnapshot.id))}” ke folder ini</span></label>`
+      const moveCheckHtml = targetProjSummary
+        ? `<label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px;font-weight:600;color:var(--ink);cursor:pointer"><input type="checkbox" id="mvAfterCreate" checked><span>Pindahkan “${esc(resolveProjectName(targetProjSummary, targetProjSummary.id))}” ke folder ini</span></label>`
         : '';
       modal({
         title: 'Buat Folder Baru',
@@ -3735,7 +3677,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           const fname = ov.querySelector<HTMLInputElement>('#mfName')!.value.trim();
           if (!fname) return 'Nama folder wajib diisi.';
           const shouldMove = Boolean(
-            targetSnapshot && ov.querySelector<HTMLInputElement>('#mvAfterCreate')?.checked
+            targetProjSummary && ov.querySelector<HTMLInputElement>('#mvAfterCreate')?.checked
           );
           setHomeBarLoading(true);
           fotoweApi
@@ -3746,19 +3688,13 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
                 ...foldersList.filter((f) => String(f.id) !== String(folder.id)),
                 folder,
               ];
-              if (shouldMove && targetSnapshot) {
+              if (shouldMove && targetProjSummary) {
                 const updated = await fotoweApi.updateProjectSettings(
-                  { id: targetSnapshot.id, folder_id: folder.id },
+                  { id: targetProjSummary.id, folder_id: folder.id },
                   resolveCurrentUser()
                 );
                 updated.folder_id = folder.id;
                 updated.folder_name = folder.name;
-                recordRecentSettingsOverride(targetSnapshot.id, {
-                  folder_id: folder.id,
-                  folderId: folder.id,
-                  folder_name: folder.name,
-                  folderName: folder.name,
-                });
                 applyUpdatedSummaryToState(updated);
                 toast(`Folder “${folder.name}” dibuat & project dipindahkan.`);
               } else {
@@ -3779,9 +3715,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     }
 
     function openRenameProjectModal(r: FotoweProjectSummary) {
-      const targetSnapshot: FotoweProjectSummary = { ...r };
       closeContextMenu();
-      const currentName = resolveProjectName(targetSnapshot, targetSnapshot.id);
+      const currentName = resolveProjectName(r, r.id);
       const ov = modal({
         title: 'Ganti Nama Project',
         okLabel: 'Simpan Nama',
@@ -3793,11 +3728,10 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           if (!newName) return 'Nama project tidak boleh kosong.';
           setHomeBarLoading(true);
           fotoweApi
-            .updateProjectSettings({ id: targetSnapshot.id, name: newName }, resolveCurrentUser())
+            .updateProjectSettings({ id: r.id, name: newName }, resolveCurrentUser())
             .then((updated) => {
               if (disposed) return;
               updated.name = newName;
-              recordRecentSettingsOverride(targetSnapshot.id, { name: newName });
               applyUpdatedSummaryToState(updated);
               toast(`Nama project diubah menjadi “${newName}”.`);
               void refreshList({ silent: true, forceRefresh: true });
@@ -3820,9 +3754,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     }
 
     function openMoveToFolderModal(r: FotoweProjectSummary) {
-      const targetSnapshot: FotoweProjectSummary = { ...r };
       closeContextMenu();
-      const currentFolderId = normalizeFolderId(targetSnapshot.folder_id) || '';
+      const currentFolderId = normalizeFolderId(r.folder_id) || '';
       const optionsHtml =
         `<option value="">Tanpa Folder</option>` +
         foldersList
@@ -3833,7 +3766,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           .join('');
       modal({
         title: 'Pindahkan ke Folder',
-        sub: `Pilih folder tujuan untuk “${resolveProjectName(targetSnapshot, targetSnapshot.id)}”.`,
+        sub: `Pilih folder tujuan untuk “${resolveProjectName(r, r.id)}”.`,
         okLabel: 'Pindahkan',
         body:
           '<div class="lbl" style="margin-top:14px">Folder tujuan</div>' +
@@ -3848,19 +3781,13 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           setHomeBarLoading(true);
           fotoweApi
             .updateProjectSettings(
-              { id: targetSnapshot.id, folder_id: targetFolderId },
+              { id: r.id, folder_id: targetFolderId },
               resolveCurrentUser()
             )
             .then((updated) => {
               if (disposed) return;
               updated.folder_id = targetFolderId;
               updated.folder_name = targetFolderName;
-              recordRecentSettingsOverride(targetSnapshot.id, {
-                folder_id: targetFolderId,
-                folderId: targetFolderId,
-                folder_name: targetFolderName,
-                folderName: targetFolderName,
-              });
               applyUpdatedSummaryToState(updated);
               toast(
                 targetFolderName
@@ -3886,29 +3813,24 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           const cancelBtn = activeMo?.querySelector<HTMLButtonElement>('[data-x]');
           if (cancelBtn) cancelBtn.click();
           else if (activeMo) activeMo.remove();
-          openCreateFolderModal(targetSnapshot);
+          openCreateFolderModal(r);
         };
       }
     }
 
     function openProjectSettingsModal(r: FotoweProjectSummary) {
-      const targetSnapshot: FotoweProjectSummary = { ...r };
       closeContextMenu();
-      const targetId = String(targetSnapshot.id ?? '').trim();
-      const currentName = resolveProjectName(targetSnapshot, targetId);
-      const currentDpi = targetSnapshot.dpi || 300;
+      const currentName = resolveProjectName(r, r.id);
+      const currentDpi = r.dpi || 300;
       const presetDpiStr = [300, 600, 800].includes(currentDpi) ? String(currentDpi) : 'c';
-      const currentQuality: FotoweQualityPreset =
-        targetSnapshot.quality_preset || targetSnapshot.qualityPreset || 'high';
+      const currentQuality: FotoweQualityPreset = r.quality_preset || r.qualityPreset || 'high';
       const currentLossless =
-        typeof (targetSnapshot.lossless_export ?? targetSnapshot.losslessExport) === 'boolean'
-          ? Boolean(targetSnapshot.lossless_export ?? targetSnapshot.losslessExport)
+        typeof (r.lossless_export ?? r.losslessExport) === 'boolean'
+          ? Boolean(r.lossless_export ?? r.losslessExport)
           : currentQuality === 'high';
       const currentColor: FotoweColorMode =
-        normalizeColorModeValue(
-          targetSnapshot.color_mode ?? targetSnapshot.colorMode ?? targetSnapshot.color
-        ) || 'rgb';
-      const currentFolderId = normalizeFolderId(targetSnapshot.folder_id) || '';
+        normalizeColorModeValue(r.color_mode ?? r.colorMode ?? r.color) || 'rgb';
+      const currentFolderId = normalizeFolderId(r.folder_id) || '';
       const folderOptions =
         `<option value="">Tanpa Folder</option>` +
         foldersList
@@ -3978,7 +3900,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             lossBtns.forEach((b) => b.classList.toggle('on', b.dataset.v === autoLoss));
           }
         },
-        ok: async (mOv) => {
+        ok: (mOv) => {
           const newName = mOv.querySelector<HTMLInputElement>('#msName')!.value.trim();
           if (!newName) return 'Nama project wajib diisi.';
           const dv = sv(mOv, 'sdpi');
@@ -3995,11 +3917,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             : null;
 
           // If this is an unsaved new project in editor, apply locally right away
-          if (
-            proj &&
-            !proj.isRemotePersisted &&
-            (String(proj.id) === targetId || String(getActiveProjectId(proj) || '') === targetId)
-          ) {
+          if (proj && !proj.isRemotePersisted && String(proj.id) === String(r.id)) {
             proj.name = newName;
             proj.dpi = dpiVal;
             proj.qualityPreset = qVal;
@@ -4013,15 +3931,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             return;
           }
 
-          if (!isValidServerProjectId(targetId)) {
-            return 'ID project tidak valid untuk menyimpan pengaturan.';
-          }
-
           setHomeBarLoading(true);
-          try {
-            const updated = await fotoweApi.updateProjectSettings(
+          fotoweApi
+            .updateProjectSettings(
               {
-                id: targetId,
+                id: r.id,
                 name: newName,
                 dpi: dpiVal,
                 quality_preset: qVal,
@@ -4030,58 +3944,29 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
                 folder_id: folderIdVal,
               },
               resolveCurrentUser()
-            );
-            if (disposed) return;
-
-            const savedPatch: Partial<FotoweProjectSummary> = {
-              name: newName,
-              dpi: dpiVal,
-              quality_preset: qVal,
-              qualityPreset: qVal,
-              lossless_export: losslessVal,
-              losslessExport: losslessVal,
-              color: colorVal,
-              colorMode: colorVal,
-              color_mode: colorVal,
-              folder_id: folderIdVal,
-              folderId: folderIdVal,
-              folder_name: folderNameVal,
-              folderName: folderNameVal,
-            };
-            const existingEntry = plist.find((x) => String(x.id) === targetId) || targetSnapshot;
-            const mergedSummary: FotoweProjectSummary = {
-              ...existingEntry,
-              ...updated,
-              n: updated.artboards?.length || existingEntry.n || updated.n || 1,
-              photos:
-                (updated.photos && updated.photos > 0 ? updated.photos : existingEntry.photos) ?? 0,
-              thumbnail_url: updated.thumbnail_url || existingEntry.thumbnail_url || null,
-              fallback_preview_url:
-                updated.fallback_preview_url || existingEntry.fallback_preview_url || null,
-              artboards:
-                updated.artboards && updated.artboards.length > 0
-                  ? updated.artboards
-                  : existingEntry.artboards || [],
-              owner_name:
-                existingEntry.owner_name && existingEntry.owner_name !== 'ADMIN'
-                  ? existingEntry.owner_name
-                  : updated.owner_name,
-              owner_email: existingEntry.owner_email || updated.owner_email,
-              ...savedPatch,
-            };
-            recordRecentSettingsOverride(targetId, savedPatch);
-            applyUpdatedSummaryToState(mergedSummary);
-            toast(`Pengaturan “${newName}” (${dpiVal} DPI · ${qVal.toUpperCase()}) disimpan.`);
-            void refreshList({ silent: true, forceRefresh: true });
-          } catch (err: any) {
-            const errMsg = formatFotoweError(err, 'Gagal menyimpan pengaturan project.');
-            if (!disposed) {
-              toast(errMsg, 'err');
-            }
-            return errMsg;
-          } finally {
-            setHomeBarLoading(isLoadingList);
-          }
+            )
+            .then((updated) => {
+              if (disposed) return;
+              updated.name = newName;
+              updated.dpi = dpiVal;
+              updated.quality_preset = qVal;
+              updated.lossless_export = losslessVal;
+              updated.colorMode = colorVal;
+              updated.color_mode = colorVal;
+              updated.folder_id = folderIdVal;
+              updated.folder_name = folderNameVal;
+              applyUpdatedSummaryToState(updated);
+              toast(`Pengaturan “${newName}” (${dpiVal} DPI · ${qVal.toUpperCase()}) disimpan.`);
+              void refreshList({ silent: true, forceRefresh: true });
+            })
+            .catch((err: any) => {
+              if (!disposed) {
+                toast(formatFotoweError(err, 'Gagal menyimpan pengaturan project.'), 'err');
+              }
+            })
+            .finally(() => {
+              setHomeBarLoading(isLoadingList);
+            });
         },
       });
       const nameInp = ov.querySelector<HTMLInputElement>('#msName');
@@ -4089,9 +3974,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     }
 
     function confirmDeleteProject(r: FotoweProjectSummary) {
-      const targetSnapshot: FotoweProjectSummary = { ...r };
       closeContextMenu();
-      const cardName = resolveProjectName(targetSnapshot, targetSnapshot.id);
+      const cardName = resolveProjectName(r, r.id);
       modal({
         title: 'Hapus project?',
         sub: `“${cardName}” beserta semua artboard dan fotonya akan dihapus permanen dari server workspace.`,
@@ -4099,11 +3983,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         ok: () => {
           setHomeBarLoading(true);
           fotoweApi
-            .deleteProject(targetSnapshot.id, resolveCurrentUser())
+            .deleteProject(r.id, resolveCurrentUser())
             .then(() => {
               if (disposed) return;
-              plist = plist.filter((x) => String(x.id) !== String(targetSnapshot.id));
-              if (proj && String(proj.id) === String(targetSnapshot.id)) {
+              plist = plist.filter((x) => String(x.id) !== String(r.id));
+              if (proj && String(proj.id) === String(r.id)) {
                 proj = null;
                 activeProjectId = 0;
                 ab = null;
@@ -4129,13 +4013,12 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     }
 
     function handleDuplicateSingleProject(r: FotoweProjectSummary) {
-      const targetSnapshot: FotoweProjectSummary = { ...r };
       closeContextMenu();
-      const cardName = resolveProjectName(targetSnapshot, targetSnapshot.id);
+      const cardName = resolveProjectName(r, r.id);
       setHomeBarLoading(true);
       toast(`Menduplikasi “${cardName}”…`);
       fotoweApi
-        .duplicateProject(targetSnapshot, resolveCurrentUser())
+        .duplicateProject(r, resolveCurrentUser())
         .then((created) => {
           if (disposed) return;
           upsertSummary(created);
@@ -4158,24 +4041,21 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       clientX: number,
       clientY: number
     ) {
-      const targetSnapshot: FotoweProjectSummary = { ...r };
       closeContextMenu();
       if (disposed) return;
 
       const menu = document.createElement('div');
       menu.className = 'fotowe-ctx-menu';
       menu.setAttribute('role', 'menu');
-      menu.addEventListener('mousedown', (ev) => ev.stopPropagation());
-      menu.addEventListener('pointerdown', (ev) => ev.stopPropagation());
 
-      const pid = String(targetSnapshot.id);
+      const pid = String(r.id);
       const isSelected = selectedProjectIds.has(pid);
 
       const items: Array<
         | { sep: true }
         | { label: string; danger?: boolean; action: () => void }
       > = [
-        { label: 'Buka Project', action: () => { closeContextMenu(); void openProject(targetSnapshot.id); } },
+        { label: 'Buka Project', action: () => { closeContextMenu(); void openProject(r.id); } },
         {
           label: isSelected ? 'Batal Centang Project' : 'Centang / Pilih Project',
           action: () => {
@@ -4185,18 +4065,18 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             updateBatchSelectionUI();
           },
         },
-        { label: 'Duplikat Project', action: () => handleDuplicateSingleProject(targetSnapshot) },
-        { label: 'Setting Kualitas & DPI', action: () => openProjectSettingsModal(targetSnapshot) },
-        { label: 'Ganti Nama Project', action: () => openRenameProjectModal(targetSnapshot) },
-        { label: 'Buat Folder Baru', action: () => openCreateFolderModal(targetSnapshot) },
-        { label: 'Pindahkan ke Folder', action: () => openMoveToFolderModal(targetSnapshot) },
+        { label: 'Duplikat Project', action: () => handleDuplicateSingleProject(r) },
+        { label: 'Setting Kualitas & DPI', action: () => openProjectSettingsModal(r) },
+        { label: 'Ganti Nama Project', action: () => openRenameProjectModal(r) },
+        { label: 'Buat Folder Baru', action: () => openCreateFolderModal(r) },
+        { label: 'Pindahkan ke Folder', action: () => openMoveToFolderModal(r) },
       ];
-      if (targetSnapshot.can_delete) {
+      if (r.can_delete) {
         items.push({ sep: true });
         items.push({
           label: 'Hapus Project',
           danger: true,
-          action: () => confirmDeleteProject(targetSnapshot),
+          action: () => confirmDeleteProject(r),
         });
       }
 
@@ -4212,7 +4092,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         btn.className = 'fotowe-ctx-item' + (it.danger ? ' is-danger' : '');
         btn.textContent = it.label;
         btn.onclick = (ev) => {
-          ev.preventDefault();
           ev.stopPropagation();
           it.action();
         };
@@ -4343,9 +4222,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           refreshFolders(),
         ]);
         if (disposed) return;
-        const mergedList = applyRecentSettingsOverrides(listResult);
-        if (mergedList.length > 0 || plist.length === 0) {
-          plist = mergedList;
+        if (listResult.length > 0 || plist.length === 0 || forceRefresh) {
+          plist = listResult;
         }
         isLoadingList = false;
         listError = '';
@@ -4532,12 +4410,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               res.updated.forEach((u) => {
                 u.folder_id = targetFolderId;
                 u.folder_name = targetFolderName;
-                recordRecentSettingsOverride(u.id, {
-                  folder_id: targetFolderId,
-                  folderId: targetFolderId,
-                  folder_name: targetFolderName,
-                  folderName: targetFolderName,
-                });
                 applyUpdatedSummaryToState(u);
               });
               if (res.failed.length > 0) {
@@ -4712,16 +4584,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
                 u.lossless_export = losslessVal;
                 u.colorMode = colorVal;
                 u.color_mode = colorVal;
-                recordRecentSettingsOverride(u.id, {
-                  dpi: dpiVal,
-                  quality_preset: qVal,
-                  qualityPreset: qVal,
-                  lossless_export: losslessVal,
-                  losslessExport: losslessVal,
-                  color: colorVal,
-                  colorMode: colorVal,
-                  color_mode: colorVal,
-                });
                 applyUpdatedSummaryToState(u);
               });
               if (res.failed.length > 0) {
@@ -5039,7 +4901,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       okLabel?: string;
       body?: string;
       onseg?: (ov: HTMLElement, k: string, v: string) => void;
-      ok: (ov: HTMLElement) => string | void | Promise<string | void>;
+      ok: (ov: HTMLElement) => string | void;
     }
 
     function seg(k: string, items: Array<[string, string]>, curVal: string): string {
@@ -5061,10 +4923,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     }
 
     function modal(o: ModalOpts): HTMLElement {
-      const openedAt = Date.now();
-      let isSubmitting = false;
-      let pointerDownOnBackdrop = false;
-
       const ov = document.createElement('div');
       ov.className = 'mo';
       ov.innerHTML =
@@ -5075,14 +4933,9 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       const ds = ov.querySelector('.desc')!;
       if (o.sub) ds.textContent = o.sub;
       else ds.remove();
-      const okBtnLabel = o.okLabel || 'OK';
-      const okBtn = ov.querySelector<HTMLButtonElement>('[data-ok]')!;
-      const cancelBtn = ov.querySelector<HTMLButtonElement>('[data-x]')!;
-      const errEl = ov.querySelector<HTMLElement>('.err')!;
-      okBtn.textContent = okBtnLabel;
+      ov.querySelector('[data-ok]')!.textContent = o.okLabel || 'OK';
 
       const close = () => {
-        if (isSubmitting) return;
         document.removeEventListener('keydown', kd, true);
         modalCleanupFns.delete(forceRemove);
         ov.classList.add('out');
@@ -5093,41 +4946,9 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         ov.remove();
       };
       const submit = () => {
-        if (isSubmitting) return;
-        errEl.textContent = '';
         const r = o.ok(ov);
         if (typeof r === 'string') {
-          errEl.textContent = r;
-          return;
-        }
-        if (r && typeof (r as Promise<any>).then === 'function') {
-          isSubmitting = true;
-          okBtn.disabled = true;
-          cancelBtn.disabled = true;
-          okBtn.textContent = 'Menyimpan…';
-          Promise.resolve(r)
-            .then((asyncMsg) => {
-              if (disposed || !ov.isConnected) return;
-              if (typeof asyncMsg === 'string' && asyncMsg.trim()) {
-                errEl.textContent = asyncMsg;
-                return;
-              }
-              isSubmitting = false;
-              close();
-            })
-            .catch((err: any) => {
-              if (!disposed && ov.isConnected) {
-                errEl.textContent = formatFotoweError(err, 'Gagal menyimpan perubahan.');
-              }
-            })
-            .finally(() => {
-              isSubmitting = false;
-              if (ov.isConnected) {
-                okBtn.disabled = false;
-                okBtn.textContent = okBtnLabel;
-                cancelBtn.disabled = false;
-              }
-            });
+          ov.querySelector('.err')!.textContent = r;
           return;
         }
         close();
@@ -5145,29 +4966,23 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       modalCleanupFns.add(forceRemove);
       document.addEventListener('keydown', kd, true);
       ov.addEventListener('mousedown', (e) => {
-        pointerDownOnBackdrop = e.target === ov && Date.now() - openedAt >= 260;
+        if (e.target === ov) close();
       });
-      ov.addEventListener('click', (e) => {
-        if (e.target === ov && pointerDownOnBackdrop && Date.now() - openedAt >= 260) {
-          close();
-        }
-        pointerDownOnBackdrop = false;
-      });
-      cancelBtn.onclick = close;
-      okBtn.onclick = submit;
+      (ov.querySelector('[data-x]') as HTMLButtonElement).onclick = close;
+      (ov.querySelector('[data-ok]') as HTMLButtonElement).onclick = submit;
       ov.addEventListener('click', (e) => {
         const target = e.target as HTMLElement | null;
         const b = target?.closest?.('.seg .b') as HTMLElement | null;
-        if (!b || isSubmitting) return;
+        if (!b) return;
         b.parentNode!.querySelectorAll('.b').forEach((x) => x.classList.remove('on'));
         b.classList.add('on');
-        errEl.textContent = '';
+        ov.querySelector('.err')!.textContent = '';
         if (o.onseg) o.onseg(ov, (b.parentNode as HTMLElement).dataset.k!, b.dataset.v!);
       });
       root.appendChild(ov);
       const f = ov.querySelector<HTMLElement>('input');
       if (f) f.focus();
-      else okBtn.focus();
+      else (ov.querySelector('[data-ok]') as HTMLElement).focus();
       return ov;
     }
 
@@ -5695,15 +5510,10 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     if (pjSetBtn) {
       pjSetBtn.onclick = () => {
         if (!proj) return;
-        const activeId = String(getActiveProjectId(proj) || proj.id);
-        const liveSummary = buildSummaryFromProj(proj, proj.saved || Date.now());
-        const listMatch = plist.find((x) => String(x.id) === activeId);
-        const targetSnapshot: FotoweProjectSummary = {
-          ...(listMatch || {}),
-          ...liveSummary,
-          id: activeId,
-        };
-        openProjectSettingsModal(targetSnapshot);
+        const targetSummary =
+          plist.find((x) => String(x.id) === String(proj!.id)) ||
+          buildSummaryFromProj(proj, proj.saved || Date.now());
+        openProjectSettingsModal(targetSummary);
       };
     }
 
@@ -5728,13 +5538,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       const pid = getActiveProjectId(proj);
       if (pid) {
         const snapshotProj = proj;
-        const quickPatch: Partial<FotoweProjectSummary> = {
-          dpi: snapshotProj.dpi,
-          quality_preset: snapshotProj.qualityPreset,
-          qualityPreset: snapshotProj.qualityPreset,
-          lossless_export: snapshotProj.losslessExport,
-          losslessExport: snapshotProj.losslessExport,
-        };
         fotoweApi
           .updateProjectSettings(
             {
@@ -5747,8 +5550,6 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           )
           .then((updated) => {
             if (disposed) return;
-            Object.assign(updated, quickPatch);
-            recordRecentSettingsOverride(pid, quickPatch);
             upsertSummary(updated);
             if (proj === snapshotProj && savedSig !== null) {
               savedSig = sig();
