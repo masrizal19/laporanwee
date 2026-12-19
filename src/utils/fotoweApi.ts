@@ -1452,6 +1452,18 @@ function extractJsonErrorDetail(json: any, text?: string): string {
   return '';
 }
 
+function pickBestServerError(errors: string[], fallback?: string): string {
+  const unique = Array.from(new Set(errors.map((e) => e.trim()).filter(Boolean)));
+  if (unique.length === 0) return fallback || '';
+  if (unique.length === 1) return unique[0];
+  // Prefer detailed/specific messages over bare generic "Koneksi DB gagal." or generic HTTP wrappers
+  const nonBareDb = unique.filter((msg) => !/^koneksi db gagal\.?$/i.test(msg));
+  if (nonBareDb.length > 0) {
+    return nonBareDb[nonBareDb.length - 1];
+  }
+  return unique[unique.length - 1];
+}
+
 async function fetchJsonWithFallback(
   urls: string[],
   initFactory: () => RequestInit,
@@ -1516,7 +1528,7 @@ async function fetchJsonWithFallback(
           }
           const combinedMsg =
             jsonDetail ||
-            (detailedJsonErrors.length > 0 ? detailedJsonErrors.join(' | ') : '') ||
+            pickBestServerError(detailedJsonErrors) ||
             (res.status === 401
               ? 'Sesi akun Anda telah berakhir. Silakan masuk kembali.'
               : res.status === 403
@@ -1543,10 +1555,7 @@ async function fetchJsonWithFallback(
             lastError = Object.assign(new Error(errMsg), { status: res.status || 400 });
             continue;
           }
-          const finalMsg =
-            detailedJsonErrors.length > 1
-              ? detailedJsonErrors.join(' | ')
-              : detailedJsonErrors[0] || errMsg;
+          const finalMsg = pickBestServerError(detailedJsonErrors, errMsg);
           const err = Object.assign(new Error(finalMsg), { status: res.status || 400 });
           throw err;
         }
@@ -1565,7 +1574,7 @@ async function fetchJsonWithFallback(
             continue;
           }
           if (!trimmedText.startsWith('<')) {
-            throw new Error(detailedJsonErrors.join(' | ') || rawPlainErr);
+            throw new Error(pickBestServerError(detailedJsonErrors, rawPlainErr));
           }
         }
 
@@ -1575,7 +1584,9 @@ async function fetchJsonWithFallback(
           typeof err?.status === 'number' && err.status !== 404 && err.status !== 405;
         if (isHttpAppError && !hasNext) {
           if (detailedJsonErrors.length > 0) {
-            throw Object.assign(new Error(detailedJsonErrors.join(' | ')), { status: err.status });
+            throw Object.assign(new Error(pickBestServerError(detailedJsonErrors)), {
+              status: err.status,
+            });
           }
           throw err;
         }
@@ -1584,7 +1595,7 @@ async function fetchJsonWithFallback(
         if (!hasNext) {
           const fallbackDetail =
             detailedJsonErrors.length > 0
-              ? detailedJsonErrors.join(' | ')
+              ? pickBestServerError(detailedJsonErrors)
               : formatFotoweError(
                   lastError,
                   'Tidak dapat terhubung ke server FOTOWE. Periksa koneksi internet Anda lalu coba lagi.'
@@ -1596,7 +1607,7 @@ async function fetchJsonWithFallback(
 
     throw new Error(
       detailedJsonErrors.length > 0
-        ? detailedJsonErrors.join(' | ')
+        ? pickBestServerError(detailedJsonErrors)
         : formatFotoweError(
             lastError,
             'Tidak dapat terhubung ke server FOTOWE. Periksa koneksi internet Anda lalu coba lagi.'
