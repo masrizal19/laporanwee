@@ -4048,9 +4048,29 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               folder_name: folderNameVal,
               folderName: folderNameVal,
             };
-            Object.assign(updated, savedPatch);
+            const existingEntry = plist.find((x) => String(x.id) === targetId) || targetSnapshot;
+            const mergedSummary: FotoweProjectSummary = {
+              ...existingEntry,
+              ...updated,
+              n: updated.artboards?.length || existingEntry.n || updated.n || 1,
+              photos:
+                (updated.photos && updated.photos > 0 ? updated.photos : existingEntry.photos) ?? 0,
+              thumbnail_url: updated.thumbnail_url || existingEntry.thumbnail_url || null,
+              fallback_preview_url:
+                updated.fallback_preview_url || existingEntry.fallback_preview_url || null,
+              artboards:
+                updated.artboards && updated.artboards.length > 0
+                  ? updated.artboards
+                  : existingEntry.artboards || [],
+              owner_name:
+                existingEntry.owner_name && existingEntry.owner_name !== 'ADMIN'
+                  ? existingEntry.owner_name
+                  : updated.owner_name,
+              owner_email: existingEntry.owner_email || updated.owner_email,
+              ...savedPatch,
+            };
             recordRecentSettingsOverride(targetId, savedPatch);
-            applyUpdatedSummaryToState(updated);
+            applyUpdatedSummaryToState(mergedSummary);
             toast(`Pengaturan “${newName}” (${dpiVal} DPI · ${qVal.toUpperCase()}) disimpan.`);
             void refreshList({ silent: true, forceRefresh: true });
           } catch (err: any) {
@@ -4324,7 +4344,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         ]);
         if (disposed) return;
         const mergedList = applyRecentSettingsOverrides(listResult);
-        if (mergedList.length > 0 || plist.length === 0 || forceRefresh) {
+        if (mergedList.length > 0 || plist.length === 0) {
           plist = mergedList;
         }
         isLoadingList = false;

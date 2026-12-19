@@ -1400,6 +1400,45 @@ function isDedupEligibleUrl(url: string): boolean {
   return /(?:all_data|list_light|access|load|read|detail|wedrive_bridge)\.php/i.test(url);
 }
 
+function extractJsonErrorDetail(json: any, text?: string): string {
+  if (json && typeof json === 'object') {
+    const candidates = [
+      json.message,
+      json.error,
+      json.detail,
+      json.msg,
+      json.reason,
+      json.data?.message,
+      json.data?.error,
+      json.data?.detail,
+    ];
+    for (const c of candidates) {
+      if (typeof c === 'string' && c.trim()) {
+        return c.trim();
+      }
+    }
+    if (Array.isArray(json.errors) && json.errors.length > 0) {
+      const joined = json.errors
+        .map((e: any) => (typeof e === 'string' ? e.trim() : typeof e?.message === 'string' ? e.message.trim() : ''))
+        .filter(Boolean)
+        .join('; ');
+      if (joined) return joined;
+    } else if (json.errors && typeof json.errors === 'object') {
+      const joined = Object.values(json.errors)
+        .flat()
+        .map((v: any) => (typeof v === 'string' ? v.trim() : ''))
+        .filter(Boolean)
+        .join('; ');
+      if (joined) return joined;
+    }
+  }
+  const cleanText = typeof text === 'string' ? text.trim() : '';
+  if (cleanText && !cleanText.startsWith('<') && cleanText.length <= 300) {
+    return cleanText;
+  }
+  return '';
+}
+
 async function fetchJsonWithFallback(
   urls: string[],
   initFactory: () => RequestInit,
@@ -1421,6 +1460,7 @@ async function fetchJsonWithFallback(
 
   const execute = async (): Promise<ParsedFallbackResult> => {
     let lastError: (Error & { status?: number }) | null = null;
+    const detailedJsonErrors: string[] = [];
 
     for (let idx = 0; idx < cleanUrls.length; idx++) {
       const url = cleanUrls[idx];
@@ -1440,40 +1480,50 @@ async function fetchJsonWithFallback(
           json = null;
         }
 
-        // If endpoint path doesn't exist (404/405) or returned non-JSON/HTML error, try fallback path
-        if (hasNext && (res.status === 404 || res.status === 405 || (!res.ok && json === null))) {
+        const jsonDetail = extractJsonErrorDetail(json, !res.ok ? text : undefined);
+
+        // If endpoint path doesn't exist (404/405), returned 5xx, or returned non-JSON/HTML error, try fallback path
+        if (hasNext && (res.status === 404 || res.status === 405 || res.status >= 500 || (!res.ok && json === null))) {
+          if (jsonDetail && !detailedJsonErrors.includes(jsonDetail)) {
+            detailedJsonErrors.push(jsonDetail);
+          }
           lastError = Object.assign(
-            new Error((json && json.message) || `Endpoint FOTOWE merespons HTTP ${res.status}.`),
+            new Error(jsonDetail || `Endpoint FOTOWE merespons HTTP ${res.status}.`),
             { status: res.status }
           );
           continue;
         }
 
         if (!res.ok) {
-          const err = Object.assign(
-            new Error(
-              (json && typeof json.message === 'string' && json.message.trim()) ||
-                (res.status === 401
-                  ? 'Sesi akun Anda telah berakhir. Silakan masuk kembali.'
-                  : res.status === 403
-                  ? 'Anda tidak memiliki izin untuk melakukan tindakan ini.'
-                  : `Server FOTOWE merespons HTTP ${res.status}.`)
-            ),
-            { status: res.status }
-          );
+          if (jsonDetail && !detailedJsonErrors.includes(jsonDetail)) {
+            detailedJsonErrors.push(jsonDetail);
+          }
+          const combinedMsg =
+            jsonDetail ||
+            (detailedJsonErrors.length > 0 ? detailedJsonErrors.join(' | ') : '') ||
+            (res.status === 401
+              ? 'Sesi akun Anda telah berakhir. Silakan masuk kembali.'
+              : res.status === 403
+              ? 'Anda tidak memiliki izin untuk melakukan tindakan ini.'
+              : `Server FOTOWE merespons HTTP ${res.status}.`);
+          const err = Object.assign(new Error(combinedMsg), { status: res.status });
           throw err;
         }
 
         if (json && 'success' in json && json.success !== true) {
-          const errMsg =
-            (typeof json.message === 'string' && json.message.trim()) ||
-            (typeof json.error === 'string' && json.error.trim()) ||
-            'Permintaan ke server FOTOWE gagal.';
+          const errMsg = jsonDetail || 'Permintaan ke server FOTOWE gagal.';
+          if (jsonDetail && !detailedJsonErrors.includes(jsonDetail)) {
+            detailedJsonErrors.push(jsonDetail);
+          }
           if (hasNext) {
             lastError = Object.assign(new Error(errMsg), { status: res.status || 400 });
             continue;
           }
-          const err = Object.assign(new Error(errMsg), { status: res.status || 400 });
+          const finalMsg =
+            detailedJsonErrors.length > 1
+              ? detailedJsonErrors.join(' | ')
+              : detailedJsonErrors[0] || errMsg;
+          const err = Object.assign(new Error(finalMsg), { status: res.status || 400 });
           throw err;
         }
 
@@ -1487,25 +1537,33 @@ async function fetchJsonWithFallback(
       } catch (err: any) {
         const isHttpAppError = typeof err?.status === 'number' && err.status !== 404 && err.status !== 405;
         if (isHttpAppError && !hasNext) {
+          if (detailedJsonErrors.length > 0) {
+            const msg = detailedJsonErrors.join(' | ');
+            throw Object.assign(new Error(msg), { status: err.status });
+          }
           throw err;
         }
         lastError = err instanceof Error ? err : new Error('Tidak dapat terhubung ke server FOTOWE.');
         if (!hasNext) {
-          throw new Error(
-            formatFotoweError(
-              lastError,
-              'Tidak dapat terhubung ke server FOTOWE. Periksa koneksi internet Anda lalu coba lagi.'
-            )
-          );
+          const fallbackDetail =
+            detailedJsonErrors.length > 0
+              ? detailedJsonErrors.join(' | ')
+              : formatFotoweError(
+                  lastError,
+                  'Tidak dapat terhubung ke server FOTOWE. Periksa koneksi internet Anda lalu coba lagi.'
+                );
+          throw new Error(fallbackDetail);
         }
       }
     }
 
     throw new Error(
-      formatFotoweError(
-        lastError,
-        'Tidak dapat terhubung ke server FOTOWE. Periksa koneksi internet Anda lalu coba lagi.'
-      )
+      detailedJsonErrors.length > 0
+        ? detailedJsonErrors.join(' | ')
+        : formatFotoweError(
+            lastError,
+            'Tidak dapat terhubung ke server FOTOWE. Periksa koneksi internet Anda lalu coba lagi.'
+          )
     );
   };
 
@@ -2508,6 +2566,7 @@ export const fotoweApi = {
     if (params.name !== undefined) {
       const trimmed = String(params.name).trim();
       if (trimmed) {
+        payloadObj.nama = trimmed;
         payloadObj.name = trimmed;
         payloadObj.title = trimmed;
       }
