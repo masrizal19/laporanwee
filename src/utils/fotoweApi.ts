@@ -30,12 +30,25 @@ export const getActiveToken = (): string => {
 };
 
 export type FotoweColorMode = 'rgb' | 'grayscale';
+export type FotoweQualityPreset = 'low' | 'medium' | 'high';
+
+export interface FotoweFolder {
+  id: string;
+  name: string;
+  project_count?: number;
+  created_at?: string;
+}
 
 export interface FotoweCanvasJsonPayload {
   colorMode: FotoweColorMode;
   color_mode: FotoweColorMode;
   paperSize?: string;
   dpi?: number;
+  quality_preset?: FotoweQualityPreset;
+  qualityPreset?: FotoweQualityPreset;
+  lossless_export?: boolean;
+  losslessExport?: boolean;
+  folder_id?: string | number | null;
   visibility?: 'workspace' | 'private';
   shared_editors?: Array<string | number>;
   permissions?: FotowePermissionEntry[];
@@ -138,6 +151,14 @@ export interface FotoweProjectSummary {
   id: string;
   name: string;
   dpi: number;
+  quality_preset?: FotoweQualityPreset;
+  qualityPreset?: FotoweQualityPreset;
+  lossless_export?: boolean;
+  losslessExport?: boolean;
+  folder_id?: string | null;
+  folderId?: string | null;
+  folder_name?: string | null;
+  folderName?: string | null;
   color: 'rgb' | 'gray' | 'grayscale';
   colorMode: FotoweColorMode;
   color_mode: FotoweColorMode;
@@ -430,6 +451,67 @@ function resolveColorMode(raw: any, envelope?: any): FotoweColorMode {
     if (mode) return mode;
   }
   return 'rgb';
+}
+
+export function normalizeQualityPreset(val: unknown): FotoweQualityPreset | null {
+  if (typeof val !== 'string') return null;
+  const clean = val.trim().toLowerCase();
+  if (!clean) return null;
+  if (clean === 'low' || clean === 'ringan' || clean === 'draft' || clean === 'fast') return 'low';
+  if (clean === 'medium' || clean === 'med' || clean === 'sedang' || clean === 'balanced') return 'medium';
+  if (clean === 'high' || clean === 'tinggi' || clean === 'lossless' || clean === 'max' || clean === 'ultra') {
+    return 'high';
+  }
+  return null;
+}
+
+export function normalizeFolderId(val: unknown): string | null {
+  if (val === undefined || val === null) return null;
+  const clean = String(val).trim();
+  if (!clean || clean === '0' || clean.toLowerCase() === 'null' || clean.toLowerCase() === 'undefined' || clean.toLowerCase() === 'none') {
+    return null;
+  }
+  return clean;
+}
+
+function resolveQualityPreset(raw: any, envelope?: any): FotoweQualityPreset {
+  const payloads = collectParsedPayloads(raw, envelope);
+  for (const p of payloads) {
+    const cand = normalizeQualityPreset(p?.quality_preset ?? p?.qualityPreset ?? p?.quality);
+    if (cand) return cand;
+  }
+  return 'high';
+}
+
+function resolveLosslessExport(raw: any, envelope?: any, qualityPreset?: FotoweQualityPreset): boolean {
+  const payloads = collectParsedPayloads(raw, envelope);
+  for (const p of payloads) {
+    const val = p?.lossless_export ?? p?.losslessExport ?? p?.lossless;
+    if (val !== undefined && val !== null && val !== '') {
+      return isTruthyFlag(val);
+    }
+  }
+  return (qualityPreset ?? 'high') === 'high';
+}
+
+function resolveProjectFolder(raw: any, envelope?: any): { folderId: string | null; folderName: string | null } {
+  const payloads = collectParsedPayloads(raw, envelope);
+  let folderId: string | null = null;
+  let folderName: string | null = null;
+  for (const p of payloads) {
+    if (!folderId) {
+      const candidateId = normalizeFolderId(p?.folder_id ?? p?.folderId ?? p?.folder?.id);
+      if (candidateId) folderId = candidateId;
+    }
+    if (!folderName) {
+      const rawName = p?.folder_name ?? p?.folderName ?? p?.folder?.name;
+      if (typeof rawName === 'string' && rawName.trim()) {
+        folderName = rawName.trim();
+      }
+    }
+    if (folderId && folderName) break;
+  }
+  return { folderId, folderName };
 }
 
 function parseArrayLike(input: unknown): any[] | null {
@@ -1097,6 +1179,9 @@ function normalizeProjectSummary(
   const resolvedId = String(raw?.id ?? raw?.project_id ?? '').trim();
   const resolvedName = resolveProjectName(raw, resolvedId);
   const resolvedColorMode = resolveColorMode(raw, envelope);
+  const resolvedQualityPreset = resolveQualityPreset(raw, envelope);
+  const resolvedLosslessExport = resolveLosslessExport(raw, envelope, resolvedQualityPreset);
+  const resolvedFolder = resolveProjectFolder(raw, envelope);
   const rawCanvas = parseJsonObject(raw?.canvas_json) ?? parseJsonObject(envelope?.project?.canvas_json);
   const resolvedDpi = Number(raw?.dpi ?? rawCanvas?.dpi) > 0 ? Number(raw?.dpi ?? rawCanvas?.dpi) : 300;
   const paperSize = String(raw?.paperSize ?? raw?.paper_size ?? rawCanvas?.paperSize ?? '').trim() || undefined;
@@ -1136,6 +1221,14 @@ function normalizeProjectSummary(
     id: resolvedId,
     name: resolvedName,
     dpi: resolvedDpi,
+    quality_preset: resolvedQualityPreset,
+    qualityPreset: resolvedQualityPreset,
+    lossless_export: resolvedLosslessExport,
+    losslessExport: resolvedLosslessExport,
+    folder_id: resolvedFolder.folderId,
+    folderId: resolvedFolder.folderId,
+    folder_name: resolvedFolder.folderName,
+    folderName: resolvedFolder.folderName,
     color: resolvedColorMode,
     colorMode: resolvedColorMode,
     color_mode: resolvedColorMode,
@@ -1146,6 +1239,11 @@ function normalizeProjectSummary(
           color_mode: resolvedColorMode,
           paperSize,
           dpi: resolvedDpi,
+          quality_preset: resolvedQualityPreset,
+          qualityPreset: resolvedQualityPreset,
+          lossless_export: resolvedLosslessExport,
+          losslessExport: resolvedLosslessExport,
+          folder_id: resolvedFolder.folderId,
           artboards: normalizedArtboards,
         }
       : null,
@@ -1368,6 +1466,9 @@ export interface FotoweSaveProjectPayload {
   W: number;
   H: number;
   dpi: number;
+  quality_preset?: FotoweQualityPreset;
+  lossless_export?: boolean;
+  folder_id?: string | number | null;
   unit: string;
   bg: string;
   visibility: 'workspace' | 'private';
@@ -1443,6 +1544,10 @@ function writeLightListStorageCache(items: FotoweProjectSummary[]): void {
         id: p.id,
         name: safeName,
         dpi: p.dpi,
+        quality_preset: p.quality_preset ?? 'high',
+        lossless_export: p.lossless_export ?? true,
+        folder_id: p.folder_id ?? null,
+        folder_name: p.folder_name ?? null,
         colorMode: p.colorMode,
         color_mode: p.color_mode,
         paperSize: p.paperSize,
@@ -1747,9 +1852,26 @@ export const fotoweApi = {
         '4R'
     );
 
+    const resolvedQualityPreset: FotoweQualityPreset =
+      normalizeQualityPreset(payload.quality_preset) ??
+      normalizeQualityPreset(parsedCanvas?.quality_preset ?? parsedCanvas?.qualityPreset) ??
+      'high';
+    const resolvedLosslessExport =
+      typeof payload.lossless_export === 'boolean'
+        ? payload.lossless_export
+        : resolvedQualityPreset === 'high';
+    const resolvedFolderId = normalizeFolderId(
+      payload.folder_id ?? parsedCanvas?.folder_id ?? null
+    );
+
     const canvasJsonPayload: FotoweCanvasJsonPayload = {
       paperSize,
       dpi: payload.dpi,
+      quality_preset: resolvedQualityPreset,
+      qualityPreset: resolvedQualityPreset,
+      lossless_export: resolvedLosslessExport,
+      losslessExport: resolvedLosslessExport,
+      folder_id: resolvedFolderId,
       colorMode: normalizedColorMode,
       color_mode: normalizedColorMode,
       artboards: fullArtboards,
@@ -1776,6 +1898,9 @@ export const fotoweApi = {
         paper_size: paperSize,
         paperSize,
         dpi: payload.dpi,
+        quality_preset: resolvedQualityPreset,
+        lossless_export: resolvedLosslessExport,
+        folder_id: resolvedFolderId,
         color: normalizedColorMode,
         colorMode: normalizedColorMode,
         color_mode: normalizedColorMode,
@@ -1788,6 +1913,9 @@ export const fotoweApi = {
           images: fullImages,
           paperSize,
           dpi: payload.dpi,
+          quality_preset: resolvedQualityPreset,
+          lossless_export: resolvedLosslessExport,
+          folder_id: resolvedFolderId,
           colorMode: normalizedColorMode,
           color_mode: normalizedColorMode,
         },
@@ -1800,6 +1928,9 @@ export const fotoweApi = {
           color_mode: normalizedColorMode,
           paperSize,
           dpi: payload.dpi,
+          quality_preset: resolvedQualityPreset,
+          lossless_export: resolvedLosslessExport,
+          folder_id: resolvedFolderId,
         },
         explicit_save: payload.explicit_save ?? true,
       });
@@ -2143,17 +2274,23 @@ export const fotoweApi = {
     return normalizeProjectSummary(raw);
   },
 
-  async deleteProject(projectId: string): Promise<void> {
-    const user = getCurrentFotoweUser();
+  async deleteProject(
+    projectId: string | number,
+    userOverride?: Partial<FotoweCurrentUser> | null
+  ): Promise<void> {
+    const user = getCurrentFotoweUser(userOverride);
     const identityQuery = `email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
+    const wireId = pickValidProjectId(projectId) || projectId;
     const bodyStr = JSON.stringify({
-      id: projectId,
-      project_id: projectId,
+      op: 'delete',
+      id: wireId,
+      project_id: wireId,
       user_id: user.id || 0,
       email: user.email || '',
     });
     await fetchJsonWithFallback(
       [
+        `${FOTOWE_API_BASE}/projects/settings.php?${identityQuery}`,
         `${FOTOWE_API_BASE}/projects/delete.php?${identityQuery}`,
         `${FOTOWE_API_BASE}/delete.php?${identityQuery}`,
       ],
@@ -2164,6 +2301,163 @@ export const fotoweApi = {
       })
     );
     invalidateFotoweProjectListCache();
+  },
+
+  async listFolders(
+    userOverride?: Partial<FotoweCurrentUser> | null
+  ): Promise<FotoweFolder[]> {
+    const user = getCurrentFotoweUser(userOverride);
+    const identityQuery = `email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
+    const { json } = await fetchJsonWithFallback(
+      [
+        `${FOTOWE_API_BASE}/folders/manage.php?op=list&${identityQuery}`,
+      ],
+      () => ({
+        method: 'GET',
+        cache: 'no-cache',
+        headers: readHeaders(),
+      })
+    );
+    const rawFolders = Array.isArray(json)
+      ? json
+      : Array.isArray(json?.folders)
+      ? json.folders
+      : Array.isArray(json?.data?.folders)
+      ? json.data.folders
+      : Array.isArray(json?.data)
+      ? json.data
+      : Array.isArray(json?.items)
+      ? json.items
+      : [];
+    const seen = new Set<string>();
+    const normalized: FotoweFolder[] = [];
+    for (const f of rawFolders) {
+      if (!f || typeof f !== 'object') continue;
+      const fid = normalizeFolderId(f.id ?? f.folder_id);
+      if (!fid || seen.has(fid)) continue;
+      seen.add(fid);
+      const fname = String(f.name ?? f.nama ?? f.title ?? '').trim() || `Folder #${fid}`;
+      normalized.push({
+        id: fid,
+        name: fname,
+        project_count: Number(f.project_count ?? f.projects_count ?? f.count ?? 0) || 0,
+        created_at: typeof f.created_at === 'string' ? f.created_at : undefined,
+      });
+    }
+    return normalized;
+  },
+
+  async createFolder(
+    name: string,
+    userOverride?: Partial<FotoweCurrentUser> | null
+  ): Promise<FotoweFolder> {
+    const cleanName = String(name || '').trim();
+    if (!cleanName) {
+      throw new Error('Nama folder wajib diisi.');
+    }
+    const user = getCurrentFotoweUser(userOverride);
+    const identityQuery = `email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
+    const bodyStr = JSON.stringify({
+      op: 'create',
+      name: cleanName,
+      user_id: user.id || 0,
+      email: user.email || '',
+    });
+    const { json } = await fetchJsonWithFallback(
+      [
+        `${FOTOWE_API_BASE}/folders/manage.php?${identityQuery}`,
+      ],
+      () => ({
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }, user.email),
+        body: bodyStr,
+      })
+    );
+    const inner = json?.folder ?? json?.data?.folder ?? json?.data ?? json ?? {};
+    const fid = normalizeFolderId(inner?.id ?? inner?.folder_id ?? json?.id ?? json?.folder_id);
+    if (!fid) {
+      throw new Error('Server tidak mengembalikan ID folder yang valid.');
+    }
+    invalidateFotoweProjectListCache();
+    return {
+      id: fid,
+      name: String(inner?.name ?? inner?.nama ?? cleanName).trim() || cleanName,
+      project_count: Number(inner?.project_count ?? 0) || 0,
+      created_at: typeof inner?.created_at === 'string' ? inner.created_at : undefined,
+    };
+  },
+
+  async updateProjectSettings(
+    params: {
+      id: string | number;
+      name?: string;
+      dpi?: number;
+      quality_preset?: FotoweQualityPreset;
+      color_mode?: FotoweColorMode;
+      lossless_export?: boolean;
+      folder_id?: string | number | null;
+    },
+    userOverride?: Partial<FotoweCurrentUser> | null
+  ): Promise<FotoweProjectSummary> {
+    const user = getCurrentFotoweUser(userOverride);
+    const identityQuery = `email=${encodeURIComponent(user.email || '')}&user_id=${encodeURIComponent(String(user.id || ''))}`;
+    const wireId = pickValidProjectId(params.id) || params.id;
+    const normalizedColor = params.color_mode ? normalizeColorModeValue(params.color_mode) : null;
+    const normalizedQuality = params.quality_preset ? normalizeQualityPreset(params.quality_preset) : null;
+
+    const payloadObj: Record<string, any> = {
+      op: 'update',
+      id: wireId,
+      project_id: wireId,
+      user_id: user.id || 0,
+      email: user.email || '',
+    };
+    if (params.name !== undefined) {
+      const trimmed = String(params.name).trim();
+      if (trimmed) {
+        payloadObj.name = trimmed;
+        payloadObj.title = trimmed;
+      }
+    }
+    if (params.dpi !== undefined && Number(params.dpi) > 0) {
+      payloadObj.dpi = Math.round(Number(params.dpi));
+    }
+    if (normalizedQuality) {
+      payloadObj.quality_preset = normalizedQuality;
+    }
+    if (normalizedColor) {
+      payloadObj.color_mode = normalizedColor;
+      payloadObj.colorMode = normalizedColor;
+      payloadObj.color = normalizedColor;
+    }
+    if (params.lossless_export !== undefined) {
+      payloadObj.lossless_export = Boolean(params.lossless_export);
+    }
+    if (params.folder_id !== undefined) {
+      const cleanFolderId = normalizeFolderId(params.folder_id);
+      payloadObj.folder_id = cleanFolderId ? (/^\d+$/.test(cleanFolderId) ? Number(cleanFolderId) : cleanFolderId) : null;
+    }
+
+    const bodyStr = JSON.stringify(payloadObj);
+    const { json } = await fetchJsonWithFallback(
+      [
+        `${FOTOWE_API_BASE}/projects/settings.php?${identityQuery}`,
+      ],
+      () => ({
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }, user.email),
+        body: bodyStr,
+      })
+    );
+
+    invalidateFotoweProjectListCache();
+    const rawProj = json?.project ?? json?.data?.project ?? json?.data ?? {};
+    const mergedRaw = {
+      ...payloadObj,
+      ...(typeof rawProj === 'object' && rawProj ? rawProj : {}),
+      id: pickValidProjectId(rawProj?.id, rawProj?.project_id, wireId),
+    };
+    return normalizeProjectSummary(mergedRaw, json, userOverride);
   },
 
   async uploadPhoto(
@@ -2411,7 +2705,7 @@ export async function fetchPhotoBlobCorsSafe(urls: {
   // Fallback to FOTOWE media cache proxy for any remote asset (including WEDRIVE / external URLs)
   const rawRemoteForCache = cleanPhoto || cleanCors || '';
   if (rawRemoteForCache && /^https?:\/\//i.test(rawRemoteForCache)) {
-    const cacheProxyUrl = buildFotowePreviewUrl(rawRemoteForCache, 2000, 95);
+    const cacheProxyUrl = buildFotowePreviewUrl(rawRemoteForCache, 2400, 98);
     if (cacheProxyUrl) pushUnique(cacheProxyUrl);
   }
 

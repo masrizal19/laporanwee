@@ -7,6 +7,8 @@ import {
   formatFotoweError,
   migrateIndexedDbProjects,
   normalizeColorModeValue,
+  normalizeQualityPreset,
+  normalizeFolderId,
   getCurrentFotoweUser,
   resolveProjectAccess,
   buildFotowePreviewUrl,
@@ -17,10 +19,12 @@ import {
   FOTOWE_MAX_CONCURRENCY,
   FotoweArtboardPayload,
   FotoweColorMode,
+  FotoweFolder,
   FotowePermissionEntry,
   FotoweProjectDetail,
   FotoweProjectImageEntry,
   FotoweProjectSummary,
+  FotoweQualityPreset,
   FotoweSaveProjectPayload,
   FotoweSlotPayload,
   UploadedFotowePhoto,
@@ -199,6 +203,10 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       id: string;
       name: string;
       dpi: number;
+      qualityPreset: FotoweQualityPreset;
+      losslessExport: boolean;
+      folderId: string | null;
+      folderName?: string | null;
       colorMode: FotoweColorMode;
       active: number;
       artboards: Artboard[];
@@ -340,6 +348,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     let activeProjectId: string | number = 0;
     let ab: Artboard | null = null;
     let plist: FotoweProjectSummary[] = [];
+    let foldersList: FotoweFolder[] = [];
+    let selectedFolderFilter: string = 'all';
     let isLoadingList = true;
     let listError = '';
     let savedSig: string | null = null;
@@ -362,6 +372,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     let isBatchSaving = false;
     let openRequestToken = 0;
     let isOpeningProject = false;
+    let activeContextMenuCleanup: (() => void) | null = null;
 
     function isEditorHash(hash = window.location.hash): boolean {
       return /^#editor(?:[#/?].*)?$/i.test(String(hash || '').trim());
@@ -592,6 +603,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         dlaBtn.hidden = false;
         dlaBtn.textContent = 'Export All (ZIP)';
       }
+      const pjSetBtn = $('pjSet') as HTMLButtonElement | null;
+      if (pjSetBtn) {
+        pjSetBtn.hidden = false;
+        pjSetBtn.textContent = 'Setting';
+      }
     }
     function updateSaveAllButton() {
       if (disposed) return;
@@ -736,6 +752,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       isGrayscale?: boolean
     ) {
       g.save();
+      g.imageSmoothingEnabled = true;
+      g.imageSmoothingQuality = 'high';
       g.beginPath();
       g.rect(x, y, w, h);
       g.clip();
@@ -916,6 +934,28 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       if (shrBtn) {
         shrBtn.hidden = !proj.canManagePermissions;
       }
+      const pjSetBtn = $('pjSet') as HTMLButtonElement | null;
+      if (pjSetBtn) {
+        pjSetBtn.hidden = false;
+        pjSetBtn.disabled = !editable;
+      }
+
+      const activeQuality = proj.qualityPreset || 'high';
+      const dpiRow = $('edDpi');
+      if (dpiRow) {
+        dpiRow.querySelectorAll<HTMLButtonElement>('[data-dpi]').forEach((btn) => {
+          const val = Number(btn.dataset.dpi);
+          btn.classList.toggle('on', val === proj!.dpi);
+          btn.disabled = !editable;
+        });
+      }
+      const qualRow = $('edQual');
+      if (qualRow) {
+        qualRow.querySelectorAll<HTMLButtonElement>('[data-q]').forEach((btn) => {
+          btn.classList.toggle('on', btn.dataset.q === activeQuality);
+          btn.disabled = !editable;
+        });
+      }
 
       ['abAdd', 'abDup', 'abRen', 'abDel'].forEach((k) => {
         ($(k) as HTMLButtonElement).disabled = !editable;
@@ -954,10 +994,21 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           });
         }
       }
+      const qLabel =
+        activeQuality === 'low'
+          ? 'Low'
+          : activeQuality === 'medium'
+          ? 'Medium'
+          : 'High (Lossless)';
+      const activeFolderLabel =
+        proj.folderName ||
+        (proj.folderId && foldersList.find((fd) => String(fd.id) === String(proj!.folderId))?.name) ||
+        '';
       $('editor').classList.toggle('gray', proj.colorMode === 'grayscale');
       $('ft').textContent = `Template ${st.t}${editable ? '' : ' · Mode Baca Saja'}`;
       $('inf').innerHTML =
         `<dt>Project</dt><dd>${esc(proj.name)}</dd>` +
+        (activeFolderLabel ? `<dt>Folder</dt><dd>${esc(activeFolderLabel)}</dd>` : '') +
         `<dt>Pemilik</dt><dd>${esc(proj.ownerName || proj.ownerEmail || 'Anda')}</dd>` +
         `<dt>Akses</dt><dd>${esc(
           proj.isOwner
@@ -969,7 +1020,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             : 'Hanya Lihat'
         )}</dd>` +
         `<dt>Artboard</dt><dd>${proj.active + 1} / ${proj.artboards.length} · ${esc(ab.name)}</dd>` +
-        `<dt>Output</dt><dd>${proj.dpi} DPI · ${proj.colorMode === 'grayscale' ? 'GRAYSCALE' : 'RGB'}</dd>` +
+        `<dt>Output</dt><dd>${proj.dpi} DPI · ${qLabel} · ${proj.colorMode === 'grayscale' ? 'GRAYSCALE' : 'RGB'}</dd>` +
         `<dt>Template</dt><dd>${st.t}</dd>` +
         `<dt>Kertas</dt><dd>${p.d} (${fmt(p.w)} × ${fmt(p.h)} mm)</dd>` +
         `<dt>Foto</dt><dd>${S[st.s].l}${L.rot ? ' (diputar)' : ''}</dd>` +
@@ -1424,8 +1475,8 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             }
             const cacheUrl = buildFotowePreviewUrl(
               s.photoUrl || s.imageUrl || s.src || imgSrc,
-              2000,
-              95
+              2400,
+              98
             );
             if (cacheUrl) {
               const corsImg = await loadImageFromRemoteUrl(cacheUrl, 'anonymous');
@@ -1443,57 +1494,11 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       return { ...a, slots: clonedSlots };
     }
 
-    async function rend(a: Artboard): Promise<Uint8Array> {
-      const exportAb = await resolveCorsSafeArtboardForExport(a);
-      const p = P[exportAb.t];
-      const k = proj!.dpi / 25.4;
-      const W = Math.round(p.w * k);
-      const H = Math.round(p.h * k);
-      if (W * H > 12e7) return Promise.reject(new Error('big'));
-      const o = document.createElement('canvas');
-      o.width = W;
-      o.height = H;
-      const g = o.getContext('2d')!;
-      const isGrayMode = proj!.colorMode === 'grayscale';
-      draw(g, k, false, W, H, 0, exportAb, isGrayMode);
-      if (isGrayMode) {
-        try {
-          gray(g, W, H);
-        } catch {
-          // Canvas already painted with grayscale(100%) filter if cross-origin image tainted
-        }
-      }
-      const ppm = Math.round(proj!.dpi / 0.0254);
-      return new Promise((res, rej) => {
-        try {
-          o.toBlob(async (bl) => {
-            try {
-              if (!bl) return rej(new Error('blob'));
-              const u = new Uint8Array(await bl.arrayBuffer());
-              const c = new Uint8Array(13);
-              const v = new DataView(c.buffer);
-              c.set([112, 72, 89, 115], 0);
-              v.setUint32(4, ppm);
-              v.setUint32(8, ppm);
-              c[12] = 1;
-              const ck = new Uint8Array(21);
-              const dv = new DataView(ck.buffer);
-              dv.setUint32(0, 9);
-              ck.set(c, 4);
-              dv.setUint32(17, crc(c));
-              const full = new Uint8Array(u.length + 21);
-              full.set(u.subarray(0, 33), 0);
-              full.set(ck, 33);
-              full.set(u.subarray(33), 54);
-              res(full);
-            } catch (innerErr) {
-              rej(innerErr instanceof Error ? innerErr : new Error('blob'));
-            }
-          }, 'image/png');
-        } catch (blobErr) {
-          rej(blobErr instanceof Error ? blobErr : new Error('tainted'));
-        }
-      });
+    interface RenderedExportOutput {
+      bytes: Uint8Array;
+      mime: 'image/png' | 'image/jpeg';
+      ext: 'png' | 'jpg';
+      filename: string;
     }
 
     function slug(t: string): string {
@@ -1505,16 +1510,115 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       );
     }
 
-    function fname(a: Artboard): string {
-      return `${slug(proj!.name)}-${slug(a.name)}-${a.t}-${proj!.dpi}dpi.png`;
+    function fname(a: Artboard, ext: 'png' | 'jpg' = 'png'): string {
+      return `${slug(proj!.name)}-${slug(a.name)}-${a.t}-${proj!.dpi}dpi.${ext}`;
     }
 
-    function uint8ToPngDataUrl(bytes: Uint8Array): Promise<string> {
+    async function rend(
+      a: Artboard,
+      opts?: { forcePng?: boolean }
+    ): Promise<RenderedExportOutput> {
+      const exportAb = await resolveCorsSafeArtboardForExport(a);
+      const p = P[exportAb.t];
+      const activeDpi = proj!.dpi || 300;
+      const dpiScale = activeDpi / 300;
+      const k = (300 / 25.4) * dpiScale;
+      const W = Math.round(p.w * k);
+      const H = Math.round(p.h * k);
+      if (W * H > 12e7) return Promise.reject(new Error('big'));
+      const o = document.createElement('canvas');
+      o.width = W;
+      o.height = H;
+      const g = o.getContext('2d')!;
+      g.imageSmoothingEnabled = true;
+      g.imageSmoothingQuality = 'high';
+      const isGrayMode = proj!.colorMode === 'grayscale';
+      draw(g, k, false, W, H, 0, exportAb, isGrayMode);
+      if (isGrayMode) {
+        try {
+          gray(g, W, H);
+        } catch {
+          // Canvas already painted with grayscale(100%) filter if cross-origin image tainted
+        }
+      }
+
+      const qPreset: FotoweQualityPreset = proj!.qualityPreset || 'high';
+      const useLosslessPng = Boolean(
+        opts?.forcePng || proj!.losslessExport || qPreset === 'high'
+      );
+
+      if (useLosslessPng) {
+        const ppm = Math.round(activeDpi / 0.0254);
+        return new Promise((res, rej) => {
+          try {
+            o.toBlob(async (bl) => {
+              try {
+                if (!bl) return rej(new Error('blob'));
+                const u = new Uint8Array(await bl.arrayBuffer());
+                const c = new Uint8Array(13);
+                const v = new DataView(c.buffer);
+                c.set([112, 72, 89, 115], 0);
+                v.setUint32(4, ppm);
+                v.setUint32(8, ppm);
+                c[12] = 1;
+                const ck = new Uint8Array(21);
+                const dv = new DataView(ck.buffer);
+                dv.setUint32(0, 9);
+                ck.set(c, 4);
+                dv.setUint32(17, crc(c));
+                const full = new Uint8Array(u.length + 21);
+                full.set(u.subarray(0, 33), 0);
+                full.set(ck, 33);
+                full.set(u.subarray(33), 54);
+                res({
+                  bytes: full,
+                  mime: 'image/png',
+                  ext: 'png',
+                  filename: fname(a, 'png'),
+                });
+              } catch (innerErr) {
+                rej(innerErr instanceof Error ? innerErr : new Error('blob'));
+              }
+            }, 'image/png');
+          } catch (blobErr) {
+            rej(blobErr instanceof Error ? blobErr : new Error('tainted'));
+          }
+        });
+      }
+
+      const jpegQuality = qPreset === 'low' ? 0.72 : 0.9;
+      return new Promise((res, rej) => {
+        try {
+          o.toBlob(
+            async (bl) => {
+              try {
+                if (!bl) return rej(new Error('blob'));
+                const u = new Uint8Array(await bl.arrayBuffer());
+                res({
+                  bytes: u,
+                  mime: 'image/jpeg',
+                  ext: 'jpg',
+                  filename: fname(a, 'jpg'),
+                });
+              } catch (innerErr) {
+                rej(innerErr instanceof Error ? innerErr : new Error('blob'));
+              }
+            },
+            'image/jpeg',
+            jpegQuality
+          );
+        } catch (blobErr) {
+          rej(blobErr instanceof Error ? blobErr : new Error('tainted'));
+        }
+      });
+    }
+
+    function uint8ToDataUrl(bytes: Uint8Array, mime: string = 'image/png'): Promise<string> {
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
         reader.onerror = () => reject(new Error('base64'));
-        reader.readAsDataURL(new Blob([bytes.buffer as ArrayBuffer], { type: 'image/png' }));
+        reader.readAsDataURL(new Blob([bytes.buffer as ArrayBuffer], { type: mime }));
       });
     }
 
@@ -1632,20 +1736,26 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       try {
         if (!all) {
           if (dlBtn) dlBtn.textContent = 'Merender…';
-          const d = await rend(ab);
-          saveFile(fname(ab), d, 'image/png', 'PNG berhasil diekspor.');
+          const out = await rend(ab);
+          saveFile(
+            out.filename,
+            out.bytes,
+            out.mime,
+            `${out.ext.toUpperCase()} (${proj.dpi} DPI) berhasil diekspor.`
+          );
         } else {
-          const fs: Array<{ name: string; data: Uint8Array }> = [];
+          const fs: Array<{ name: string; data: Uint8Array; mime: string }> = [];
           const used: Record<string, number> = {};
           const bs = proj.artboards;
           for (let i = 0; i < bs.length; i++) {
             if (disposed) return;
             if (dlaBtn) dlaBtn.textContent = `Render ${i + 1}/${bs.length}`;
             toast(`Mengekspor ${i + 1} / ${bs.length}…`);
-            let n = fname(bs[i]);
+            const out = await rend(bs[i]);
+            let n = out.filename;
             used[n] = (used[n] || 0) + 1;
-            if (used[n] > 1) n = n.replace(/\.png$/, `-${used[n]}.png`);
-            fs.push({ name: n, data: await rend(bs[i]) });
+            if (used[n] > 1) n = n.replace(/\.(png|jpg)$/i, `-${used[n]}.$1`);
+            fs.push({ name: n, data: out.bytes, mime: out.mime });
             await new Promise((r) => safeSetTimeout(() => r(undefined), 16));
           }
           if (disposed) return;
@@ -1662,7 +1772,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               estimatedChars = Infinity;
               break;
             }
-            const dataUrl = await uint8ToPngDataUrl(item.data);
+            const dataUrl = await uint8ToDataUrl(item.data, item.mime);
             estimatedChars += dataUrl.length + item.name.length + 64;
             payloadFiles.push({ filename: item.name, data_url: dataUrl });
           }
@@ -1680,13 +1790,14 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             }
           }
 
+          // Local fallback uses STORE (compression method 0) to keep lossless files crisp
           const outputZip =
             finalZipBlob || new Blob([zip(fs).buffer as ArrayBuffer], { type: 'application/zip' });
           saveFile(
             zipName,
             outputZip,
             'application/zip',
-            `ZIP berisi ${fs.length} artboard berhasil diekspor.`
+            `ZIP berisi ${fs.length} artboard (${proj.dpi} DPI) berhasil diekspor.`
           );
         }
       } catch (e: any) {
@@ -1723,13 +1834,13 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       toast('Menyiapkan cetak…');
       syncAb();
       try {
-        const d = await rend(ab);
+        const out = await rend(ab, { forcePng: true });
         if (disposed) return;
 
         if (activePrintCleanup) activePrintCleanup();
 
         const p = P[ab.t];
-        const imgUrl = URL.createObjectURL(new Blob([d.buffer as ArrayBuffer], { type: 'image/png' }));
+        const imgUrl = URL.createObjectURL(new Blob([out.bytes.buffer as ArrayBuffer], { type: 'image/png' }));
 
         const pageStyle = document.createElement('style');
         pageStyle.id = 'fotowe-print-page-css';
@@ -2084,7 +2195,15 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
     function sig(): string {
       syncAb();
-      const a: Array<string | number> = [proj!.name, proj!.dpi, proj!.colorMode, proj!.active];
+      const a: Array<string | number> = [
+        proj!.name,
+        proj!.dpi,
+        proj!.qualityPreset || 'high',
+        proj!.losslessExport ? 1 : 0,
+        proj!.folderId || '',
+        proj!.colorMode,
+        proj!.active,
+      ];
       proj!.artboards.forEach((b) => {
         a.push(`#${b.id}${b.name}${b.t}${b.s}${b.a}`);
         b.slots.forEach((x) => {
@@ -2223,6 +2342,14 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         id: targetProj.id,
         name: targetProj.name,
         dpi: targetProj.dpi,
+        quality_preset: targetProj.qualityPreset || 'high',
+        qualityPreset: targetProj.qualityPreset || 'high',
+        lossless_export: targetProj.losslessExport,
+        losslessExport: targetProj.losslessExport,
+        folder_id: serverSummary?.folder_id ?? targetProj.folderId ?? null,
+        folderId: serverSummary?.folder_id ?? targetProj.folderId ?? null,
+        folder_name: serverSummary?.folder_name ?? targetProj.folderName ?? null,
+        folderName: serverSummary?.folder_name ?? targetProj.folderName ?? null,
         color: colorMode,
         colorMode,
         color_mode: colorMode,
@@ -2573,9 +2700,19 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           : (targetProj.sharedEditors || []).map((v) => String(v).trim().toLowerCase()).filter(Boolean);
       const currentProjectId = getActiveProjectId(targetProj);
       const cu = resolveCurrentUser();
+      const qPreset: FotoweQualityPreset = targetProj.qualityPreset || 'high';
+      const losslessFlag =
+        typeof targetProj.losslessExport === 'boolean'
+          ? targetProj.losslessExport
+          : qPreset === 'high';
       const canvasJsonString = JSON.stringify({
         paperSize,
         dpi: targetProj.dpi,
+        quality_preset: qPreset,
+        qualityPreset: qPreset,
+        lossless_export: losslessFlag,
+        losslessExport: losslessFlag,
+        folder_id: targetProj.folderId ?? null,
         colorMode,
         color_mode: colorMode,
         visibility: targetProj.visibility,
@@ -2599,6 +2736,9 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         W: widthPx,
         H: heightPx,
         dpi: targetProj.dpi,
+        quality_preset: qPreset,
+        lossless_export: losslessFlag,
+        folder_id: targetProj.folderId ?? null,
         unit: 'mm',
         bg: '#ffffff',
         visibility: targetProj.visibility,
@@ -2613,6 +2753,9 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           color_mode: colorMode,
           paperSize,
           dpi: targetProj.dpi,
+          quality_preset: qPreset,
+          lossless_export: losslessFlag,
+          folder_id: targetProj.folderId ?? null,
           visibility: targetProj.visibility,
           shared_editors: selectedEditors,
         },
@@ -2753,9 +2896,19 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       const currentProjectId = getActiveProjectId(targetProj);
       const cu = resolveCurrentUser();
       const coverData = generateCoverThumbnail(targetProj);
+      const qPreset: FotoweQualityPreset = targetProj.qualityPreset || 'high';
+      const losslessFlag =
+        typeof targetProj.losslessExport === 'boolean'
+          ? targetProj.losslessExport
+          : qPreset === 'high';
       const canvasJsonString = JSON.stringify({
         paperSize,
         dpi: targetProj.dpi,
+        quality_preset: qPreset,
+        qualityPreset: qPreset,
+        lossless_export: losslessFlag,
+        losslessExport: losslessFlag,
+        folder_id: targetProj.folderId ?? null,
         colorMode,
         color_mode: colorMode,
         visibility: targetProj.visibility,
@@ -2779,6 +2932,9 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         W: widthPx,
         H: heightPx,
         dpi: targetProj.dpi,
+        quality_preset: qPreset,
+        lossless_export: losslessFlag,
+        folder_id: targetProj.folderId ?? null,
         unit: 'mm',
         bg: '#ffffff',
         visibility: targetProj.visibility,
@@ -2793,6 +2949,9 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           color_mode: colorMode,
           paperSize,
           dpi: targetProj.dpi,
+          quality_preset: qPreset,
+          lossless_export: losslessFlag,
+          folder_id: targetProj.folderId ?? null,
           visibility: targetProj.visibility,
           shared_editors: selectedEditors,
         },
@@ -3294,11 +3453,27 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           ? detail.active
           : 0;
 
+      const resolvedQualityPreset: FotoweQualityPreset =
+        normalizeQualityPreset(
+          detail.quality_preset ?? detail.qualityPreset ?? detail.canvas_json?.quality_preset
+        ) || 'high';
+      const resolvedLossless =
+        typeof (detail.lossless_export ?? detail.losslessExport) === 'boolean'
+          ? Boolean(detail.lossless_export ?? detail.losslessExport)
+          : resolvedQualityPreset === 'high';
+      const resolvedFolderId = normalizeFolderId(
+        detail.folder_id ?? detail.folderId ?? detail.canvas_json?.folder_id ?? null
+      );
+
       const access = resolveProjectAccess(detail, resolveCurrentUser());
       const projectObj: ProjectData = {
         id: detail.id,
         name: detail.name,
         dpi: detail.dpi || 300,
+        qualityPreset: resolvedQualityPreset,
+        losslessExport: resolvedLossless,
+        folderId: resolvedFolderId,
+        folderName: detail.folder_name ?? detail.folderName ?? null,
         colorMode: resolvedColorMode,
         active: activeArtboardIdx,
         saved: detail.saved,
@@ -3404,6 +3579,541 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       }
     }
 
+    function closeContextMenu() {
+      if (activeContextMenuCleanup) {
+        activeContextMenuCleanup();
+        activeContextMenuCleanup = null;
+      }
+    }
+
+    function applyUpdatedSummaryToState(updated: FotoweProjectSummary) {
+      upsertSummary(updated);
+      if (proj && String(proj.id) === String(updated.id)) {
+        proj.name = updated.name || proj.name;
+        if (updated.dpi) proj.dpi = updated.dpi;
+        if (updated.quality_preset) proj.qualityPreset = updated.quality_preset;
+        if (typeof updated.lossless_export === 'boolean') proj.losslessExport = updated.lossless_export;
+        if (updated.colorMode) proj.colorMode = updated.colorMode;
+        if (updated.folder_id !== undefined) proj.folderId = updated.folder_id ?? null;
+        if (updated.folder_name !== undefined) proj.folderName = updated.folder_name ?? null;
+        if (savedSig !== null) savedSig = sig();
+        if (!$('editor').hidden) {
+          ui();
+          renderStrip();
+        }
+      }
+      renderProjects();
+    }
+
+    function openCreateFolderModal(targetProjSummary?: FotoweProjectSummary | null) {
+      closeContextMenu();
+      const moveCheckHtml = targetProjSummary
+        ? `<label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px;font-weight:600;color:var(--ink);cursor:pointer"><input type="checkbox" id="mvAfterCreate" checked><span>Pindahkan “${esc(resolveProjectName(targetProjSummary, targetProjSummary.id))}” ke folder ini</span></label>`
+        : '';
+      modal({
+        title: 'Buat Folder Baru',
+        sub: 'Kelompokkan project workspace FOTOWE agar lebih rapi.',
+        okLabel: 'Buat Folder',
+        body:
+          '<div class="lbl" style="margin-top:14px">Nama folder</div>' +
+          '<input type="text" id="mfName" maxlength="60" placeholder="mis. Pas Foto Sekolah" autocomplete="off">' +
+          moveCheckHtml,
+        ok: (ov) => {
+          const fname = ov.querySelector<HTMLInputElement>('#mfName')!.value.trim();
+          if (!fname) return 'Nama folder wajib diisi.';
+          const shouldMove = Boolean(
+            targetProjSummary && ov.querySelector<HTMLInputElement>('#mvAfterCreate')?.checked
+          );
+          setHomeBarLoading(true);
+          fotoweApi
+            .createFolder(fname, resolveCurrentUser())
+            .then(async (folder) => {
+              if (disposed) return;
+              foldersList = [
+                ...foldersList.filter((f) => String(f.id) !== String(folder.id)),
+                folder,
+              ];
+              if (shouldMove && targetProjSummary) {
+                const updated = await fotoweApi.updateProjectSettings(
+                  { id: targetProjSummary.id, folder_id: folder.id },
+                  resolveCurrentUser()
+                );
+                updated.folder_id = folder.id;
+                updated.folder_name = folder.name;
+                applyUpdatedSummaryToState(updated);
+                toast(`Folder “${folder.name}” dibuat & project dipindahkan.`);
+              } else {
+                toast(`Folder “${folder.name}” berhasil dibuat.`);
+              }
+              await refreshList({ silent: true, forceRefresh: true });
+            })
+            .catch((err: any) => {
+              if (!disposed) {
+                toast(formatFotoweError(err, 'Gagal membuat folder baru.'), 'err');
+              }
+            })
+            .finally(() => {
+              setHomeBarLoading(isLoadingList);
+            });
+        },
+      });
+    }
+
+    function openRenameProjectModal(r: FotoweProjectSummary) {
+      closeContextMenu();
+      const currentName = resolveProjectName(r, r.id);
+      const ov = modal({
+        title: 'Ganti Nama Project',
+        okLabel: 'Simpan Nama',
+        body:
+          '<div class="lbl" style="margin-top:14px">Nama project</div>' +
+          '<input type="text" id="mrName" maxlength="80" autocomplete="off">',
+        ok: (mOv) => {
+          const newName = mOv.querySelector<HTMLInputElement>('#mrName')!.value.trim();
+          if (!newName) return 'Nama project tidak boleh kosong.';
+          setHomeBarLoading(true);
+          fotoweApi
+            .updateProjectSettings({ id: r.id, name: newName }, resolveCurrentUser())
+            .then((updated) => {
+              if (disposed) return;
+              updated.name = newName;
+              applyUpdatedSummaryToState(updated);
+              toast(`Nama project diubah menjadi “${newName}”.`);
+              void refreshList({ silent: true, forceRefresh: true });
+            })
+            .catch((err: any) => {
+              if (!disposed) {
+                toast(formatFotoweError(err, 'Gagal mengganti nama project.'), 'err');
+              }
+            })
+            .finally(() => {
+              setHomeBarLoading(isLoadingList);
+            });
+        },
+      });
+      const inp = ov.querySelector<HTMLInputElement>('#mrName');
+      if (inp) {
+        inp.value = currentName;
+        inp.select();
+      }
+    }
+
+    function openMoveToFolderModal(r: FotoweProjectSummary) {
+      closeContextMenu();
+      const currentFolderId = normalizeFolderId(r.folder_id) || '';
+      const optionsHtml =
+        `<option value="">Tanpa Folder</option>` +
+        foldersList
+          .map(
+            (f) =>
+              `<option value="${esc(f.id)}"${String(f.id) === currentFolderId ? ' selected' : ''}>${esc(f.name)}</option>`
+          )
+          .join('');
+      modal({
+        title: 'Pindahkan ke Folder',
+        sub: `Pilih folder tujuan untuk “${resolveProjectName(r, r.id)}”.`,
+        okLabel: 'Pindahkan',
+        body:
+          '<div class="lbl" style="margin-top:14px">Folder tujuan</div>' +
+          `<select id="mfSel">${optionsHtml}</select>` +
+          '<div style="margin-top:10px"><button type="button" class="b" id="mfQuickNew" style="height:32px;font-size:12px;padding:0 12px">+ Buat Folder Baru</button></div>',
+        ok: (mOv) => {
+          const val = mOv.querySelector<HTMLSelectElement>('#mfSel')?.value || '';
+          const targetFolderId = val ? val : null;
+          const targetFolderName = targetFolderId
+            ? foldersList.find((f) => String(f.id) === String(targetFolderId))?.name || null
+            : null;
+          setHomeBarLoading(true);
+          fotoweApi
+            .updateProjectSettings(
+              { id: r.id, folder_id: targetFolderId },
+              resolveCurrentUser()
+            )
+            .then((updated) => {
+              if (disposed) return;
+              updated.folder_id = targetFolderId;
+              updated.folder_name = targetFolderName;
+              applyUpdatedSummaryToState(updated);
+              toast(
+                targetFolderName
+                  ? `Project dipindahkan ke folder “${targetFolderName}”.`
+                  : 'Project dikeluarkan dari folder.'
+              );
+              void refreshList({ silent: true, forceRefresh: true });
+            })
+            .catch((err: any) => {
+              if (!disposed) {
+                toast(formatFotoweError(err, 'Gagal memindahkan folder project.'), 'err');
+              }
+            })
+            .finally(() => {
+              setHomeBarLoading(isLoadingList);
+            });
+        },
+      });
+      const quickBtn = root.querySelector<HTMLButtonElement>('#mfQuickNew');
+      if (quickBtn) {
+        quickBtn.onclick = () => {
+          const activeMo = quickBtn.closest('.mo');
+          const cancelBtn = activeMo?.querySelector<HTMLButtonElement>('[data-x]');
+          if (cancelBtn) cancelBtn.click();
+          else if (activeMo) activeMo.remove();
+          openCreateFolderModal(r);
+        };
+      }
+    }
+
+    function openProjectSettingsModal(r: FotoweProjectSummary) {
+      closeContextMenu();
+      const currentName = resolveProjectName(r, r.id);
+      const currentDpi = r.dpi || 300;
+      const presetDpiStr = [300, 600, 800].includes(currentDpi) ? String(currentDpi) : 'c';
+      const currentQuality: FotoweQualityPreset = r.quality_preset || r.qualityPreset || 'high';
+      const currentLossless =
+        typeof (r.lossless_export ?? r.losslessExport) === 'boolean'
+          ? Boolean(r.lossless_export ?? r.losslessExport)
+          : currentQuality === 'high';
+      const currentColor: FotoweColorMode =
+        normalizeColorModeValue(r.color_mode ?? r.colorMode ?? r.color) || 'rgb';
+      const currentFolderId = normalizeFolderId(r.folder_id) || '';
+      const folderOptions =
+        `<option value="">Tanpa Folder</option>` +
+        foldersList
+          .map(
+            (f) =>
+              `<option value="${esc(f.id)}"${String(f.id) === currentFolderId ? ' selected' : ''}>${esc(f.name)}</option>`
+          )
+          .join('');
+
+      const ov = modal({
+        title: 'Setting Kualitas & DPI',
+        sub: 'Atur resolusi cetak hingga 800 DPI, mode kualitas, warna, dan folder project.',
+        okLabel: 'Simpan Pengaturan',
+        body:
+          '<div class="lbl" style="margin-top:14px">Nama project</div>' +
+          '<input type="text" id="msName" maxlength="80" autocomplete="off">' +
+          '<div class="lbl">Resolusi Export (DPI)</div>' +
+          seg(
+            'sdpi',
+            [
+              ['300', '300 DPI'],
+              ['600', '600 DPI'],
+              ['800', '800 DPI'],
+              ['c', 'Custom'],
+            ],
+            presetDpiStr
+          ) +
+          `<input type="number" id="msCd" min="72" max="1200" value="${currentDpi}" placeholder="72–1200" style="margin-top:8px"${presetDpiStr !== 'c' ? ' hidden' : ''}>` +
+          '<div class="lbl">Preset Kualitas</div>' +
+          seg(
+            'sq',
+            [
+              ['low', 'Low'],
+              ['medium', 'Medium'],
+              ['high', 'High'],
+            ],
+            currentQuality
+          ) +
+          '<div class="lbl">Mode Export</div>' +
+          seg(
+            'sloss',
+            [
+              ['1', 'Lossless PNG'],
+              ['0', 'Kompresi Sesuai Preset'],
+            ],
+            currentLossless ? '1' : '0'
+          ) +
+          '<div class="lbl">Color Mode</div>' +
+          seg(
+            'scol',
+            [
+              ['rgb', 'RGB'],
+              ['grayscale', 'Grayscale'],
+            ],
+            currentColor
+          ) +
+          '<div class="lbl">Folder</div>' +
+          `<select id="msFold">${folderOptions}</select>`,
+        onseg: (mOv, k, v) => {
+          if (k === 'sdpi') {
+            const c = mOv.querySelector<HTMLInputElement>('#msCd')!;
+            c.hidden = v !== 'c';
+            if (v === 'c') c.focus();
+          } else if (k === 'sq') {
+            const lossBtns = mOv.querySelectorAll<HTMLElement>('.seg[data-k="sloss"] .b');
+            const autoLoss = v === 'high' ? '1' : '0';
+            lossBtns.forEach((b) => b.classList.toggle('on', b.dataset.v === autoLoss));
+          }
+        },
+        ok: (mOv) => {
+          const newName = mOv.querySelector<HTMLInputElement>('#msName')!.value.trim();
+          if (!newName) return 'Nama project wajib diisi.';
+          const dv = sv(mOv, 'sdpi');
+          const dpiVal =
+            dv === 'c' ? Math.round(+mOv.querySelector<HTMLInputElement>('#msCd')!.value) : +dv;
+          if (!(dpiVal >= 72 && dpiVal <= 1200)) return 'DPI custom harus antara 72 dan 1200.';
+          const qVal = (normalizeQualityPreset(sv(mOv, 'sq')) || 'high') as FotoweQualityPreset;
+          const losslessVal = sv(mOv, 'sloss') === '1';
+          const colorVal: FotoweColorMode = sv(mOv, 'scol') === 'grayscale' ? 'grayscale' : 'rgb';
+          const folderSelVal = mOv.querySelector<HTMLSelectElement>('#msFold')?.value || '';
+          const folderIdVal = folderSelVal ? folderSelVal : null;
+          const folderNameVal = folderIdVal
+            ? foldersList.find((f) => String(f.id) === String(folderIdVal))?.name || null
+            : null;
+
+          // If this is an unsaved new project in editor, apply locally right away
+          if (proj && !proj.isRemotePersisted && String(proj.id) === String(r.id)) {
+            proj.name = newName;
+            proj.dpi = dpiVal;
+            proj.qualityPreset = qVal;
+            proj.losslessExport = losslessVal;
+            proj.colorMode = colorVal;
+            proj.folderId = folderIdVal;
+            proj.folderName = folderNameVal;
+            ui();
+            renderStrip();
+            toast('Pengaturan project diperbarui.');
+            return;
+          }
+
+          setHomeBarLoading(true);
+          fotoweApi
+            .updateProjectSettings(
+              {
+                id: r.id,
+                name: newName,
+                dpi: dpiVal,
+                quality_preset: qVal,
+                color_mode: colorVal,
+                lossless_export: losslessVal,
+                folder_id: folderIdVal,
+              },
+              resolveCurrentUser()
+            )
+            .then((updated) => {
+              if (disposed) return;
+              updated.name = newName;
+              updated.dpi = dpiVal;
+              updated.quality_preset = qVal;
+              updated.lossless_export = losslessVal;
+              updated.colorMode = colorVal;
+              updated.color_mode = colorVal;
+              updated.folder_id = folderIdVal;
+              updated.folder_name = folderNameVal;
+              applyUpdatedSummaryToState(updated);
+              toast(`Pengaturan “${newName}” (${dpiVal} DPI · ${qVal.toUpperCase()}) disimpan.`);
+              void refreshList({ silent: true, forceRefresh: true });
+            })
+            .catch((err: any) => {
+              if (!disposed) {
+                toast(formatFotoweError(err, 'Gagal menyimpan pengaturan project.'), 'err');
+              }
+            })
+            .finally(() => {
+              setHomeBarLoading(isLoadingList);
+            });
+        },
+      });
+      const nameInp = ov.querySelector<HTMLInputElement>('#msName');
+      if (nameInp) nameInp.value = currentName;
+    }
+
+    function confirmDeleteProject(r: FotoweProjectSummary) {
+      closeContextMenu();
+      const cardName = resolveProjectName(r, r.id);
+      modal({
+        title: 'Hapus project?',
+        sub: `“${cardName}” beserta semua artboard dan fotonya akan dihapus permanen dari server workspace.`,
+        okLabel: 'Hapus',
+        ok: () => {
+          setHomeBarLoading(true);
+          fotoweApi
+            .deleteProject(r.id, resolveCurrentUser())
+            .then(() => {
+              if (disposed) return;
+              plist = plist.filter((x) => String(x.id) !== String(r.id));
+              if (proj && String(proj.id) === String(r.id)) {
+                proj = null;
+                activeProjectId = 0;
+                ab = null;
+                savedSig = null;
+              }
+              renderProjects();
+              toast('Project berhasil dihapus dari semua perangkat.');
+              void refreshList({ silent: true, forceRefresh: true });
+            })
+            .catch((err: any) => {
+              if (!disposed) {
+                toast(
+                  formatFotoweError(err, 'Gagal menghapus project. Silakan coba lagi.'),
+                  'err'
+                );
+              }
+            })
+            .finally(() => {
+              setHomeBarLoading(isLoadingList);
+            });
+        },
+      });
+    }
+
+    function openProjectContextMenu(
+      r: FotoweProjectSummary,
+      clientX: number,
+      clientY: number
+    ) {
+      closeContextMenu();
+      if (disposed) return;
+
+      const menu = document.createElement('div');
+      menu.className = 'fotowe-ctx-menu';
+      menu.setAttribute('role', 'menu');
+
+      const items: Array<
+        | { sep: true }
+        | { label: string; danger?: boolean; action: () => void }
+      > = [
+        { label: 'Buka Project', action: () => { closeContextMenu(); void openProject(r.id); } },
+        { label: 'Setting Kualitas & DPI', action: () => openProjectSettingsModal(r) },
+        { label: 'Ganti Nama Project', action: () => openRenameProjectModal(r) },
+        { label: 'Buat Folder Baru', action: () => openCreateFolderModal(r) },
+        { label: 'Pindahkan ke Folder', action: () => openMoveToFolderModal(r) },
+      ];
+      if (r.can_delete) {
+        items.push({ sep: true });
+        items.push({
+          label: 'Hapus Project',
+          danger: true,
+          action: () => confirmDeleteProject(r),
+        });
+      }
+
+      items.forEach((it) => {
+        if ('sep' in it) {
+          const sep = document.createElement('div');
+          sep.className = 'fotowe-ctx-sep';
+          menu.appendChild(sep);
+          return;
+        }
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'fotowe-ctx-item' + (it.danger ? ' is-danger' : '');
+        btn.textContent = it.label;
+        btn.onclick = (ev) => {
+          ev.stopPropagation();
+          it.action();
+        };
+        menu.appendChild(btn);
+      });
+
+      menu.style.left = `${Math.max(8, clientX)}px`;
+      menu.style.top = `${Math.max(8, clientY)}px`;
+      root.appendChild(menu);
+
+      // Clamp menu inside viewport
+      const rectBox = menu.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const clampedX = Math.max(8, Math.min(clientX, vw - rectBox.width - 8));
+      const clampedY = Math.max(8, Math.min(clientY, vh - rectBox.height - 8));
+      menu.style.left = `${clampedX}px`;
+      menu.style.top = `${clampedY}px`;
+
+      const onOutsidePointer = (ev: PointerEvent) => {
+        if (!menu.contains(ev.target as Node)) {
+          closeContextMenu();
+        }
+      };
+      const onEscKey = (ev: KeyboardEvent) => {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          closeContextMenu();
+        }
+      };
+      const onScrollOrResize = () => closeContextMenu();
+
+      const tid = safeSetTimeout(() => {
+        document.addEventListener('pointerdown', onOutsidePointer, true);
+      }, 0);
+      document.addEventListener('keydown', onEscKey, true);
+      window.addEventListener('resize', onScrollOrResize);
+      $('home')?.addEventListener('scroll', onScrollOrResize, { passive: true });
+
+      activeContextMenuCleanup = () => {
+        safeClearTimeout(tid);
+        document.removeEventListener('pointerdown', onOutsidePointer, true);
+        document.removeEventListener('keydown', onEscKey, true);
+        window.removeEventListener('resize', onScrollOrResize);
+        $('home')?.removeEventListener('scroll', onScrollOrResize);
+        if (menu.parentNode) menu.remove();
+      };
+    }
+
+    function renderFolderBar(allVisible: FotoweProjectSummary[]) {
+      const bar = $('pjFolders');
+      if (!bar) return;
+      bar.innerHTML = '';
+
+      if (
+        selectedFolderFilter !== 'all' &&
+        selectedFolderFilter !== 'none' &&
+        !foldersList.some((f) => String(f.id) === selectedFolderFilter)
+      ) {
+        selectedFolderFilter = 'all';
+      }
+
+      const makeBtn = (label: string, active: boolean, onClick: () => void) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'b' + (active ? ' on' : '');
+        b.textContent = label;
+        b.onclick = onClick;
+        return b;
+      };
+
+      const unfolderedCount = allVisible.filter((p) => !normalizeFolderId(p.folder_id)).length;
+      bar.appendChild(
+        makeBtn(`Semua (${allVisible.length})`, selectedFolderFilter === 'all', () => {
+          selectedFolderFilter = 'all';
+          renderProjects();
+        })
+      );
+      if (foldersList.length > 0 || unfolderedCount < allVisible.length) {
+        bar.appendChild(
+          makeBtn(`Tanpa Folder (${unfolderedCount})`, selectedFolderFilter === 'none', () => {
+            selectedFolderFilter = 'none';
+            renderProjects();
+          })
+        );
+      }
+
+      foldersList.forEach((folder) => {
+        const fid = String(folder.id);
+        const count = allVisible.filter((p) => normalizeFolderId(p.folder_id) === fid).length;
+        bar.appendChild(
+          makeBtn(`${folder.name} (${count})`, selectedFolderFilter === fid, () => {
+            selectedFolderFilter = fid;
+            renderProjects();
+          })
+        );
+      });
+
+      bar.appendChild(
+        makeBtn('+ Folder', false, () => openCreateFolderModal(null))
+      );
+    }
+
+    async function refreshFolders(): Promise<void> {
+      try {
+        const fetched = await fotoweApi.listFolders(resolveCurrentUser());
+        if (!disposed) {
+          foldersList = fetched;
+        }
+      } catch {
+        // Keep previously loaded folder list silently if offline
+      }
+    }
+
     async function refreshList(opts?: { silent?: boolean; forceRefresh?: boolean }): Promise<void> {
       if (disposed || isRefreshingList) return;
       isRefreshingList = true;
@@ -3415,10 +4125,13 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         renderProjects();
       }
       try {
-        const list = await fotoweApi.listProjects(resolveCurrentUser(), { forceRefresh });
+        const [listResult] = await Promise.all([
+          fotoweApi.listProjects(resolveCurrentUser(), { forceRefresh }),
+          refreshFolders(),
+        ]);
         if (disposed) return;
-        if (list.length > 0 || plist.length === 0 || forceRefresh) {
-          plist = list;
+        if (listResult.length > 0 || plist.length === 0 || forceRefresh) {
+          plist = listResult;
         }
         isLoadingList = false;
         listError = '';
@@ -3444,16 +4157,26 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
       sec.hidden = false;
       setHomeBarLoading(isLoadingList);
 
-      const visibleProjects = plist.filter((p) => !isEmptyUntitledProject(p));
+      const allVisibleProjects = plist.filter((p) => !isEmptyUntitledProject(p));
+      renderFolderBar(allVisibleProjects);
 
-      if (isLoadingList && !visibleProjects.length) {
+      const visibleProjects =
+        selectedFolderFilter === 'all'
+          ? allVisibleProjects
+          : selectedFolderFilter === 'none'
+          ? allVisibleProjects.filter((p) => !normalizeFolderId(p.folder_id))
+          : allVisibleProjects.filter(
+              (p) => normalizeFolderId(p.folder_id) === selectedFolderFilter
+            );
+
+      if (isLoadingList && !allVisibleProjects.length) {
         stateEl.hidden = false;
         stateEl.className = 'pj-status-box';
         stateEl.innerHTML = '<span>Memuat daftar project tersimpan dari server…</span>';
         return;
       }
 
-      if (listError && !visibleProjects.length) {
+      if (listError && !allVisibleProjects.length) {
         stateEl.hidden = false;
         stateEl.className = 'pj-status-box is-error';
         stateEl.innerHTML = '';
@@ -3469,10 +4192,17 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         return;
       }
 
-      if (!visibleProjects.length) {
+      if (!allVisibleProjects.length) {
         stateEl.hidden = false;
         stateEl.className = 'pj-status-box';
         stateEl.innerHTML = '<span>Belum ada project tersimpan untuk akun ini</span>';
+        return;
+      }
+
+      if (!visibleProjects.length) {
+        stateEl.hidden = false;
+        stateEl.className = 'pj-status-box';
+        stateEl.innerHTML = '<span>Tidak ada project di folder ini</span>';
         return;
       }
 
@@ -3575,12 +4305,23 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           illEl.appendChild(sheet);
         };
 
-        const rawThumbSrc =
-          (typeof r.thumbnail_url === 'string' && r.thumbnail_url.trim()) ||
-          (typeof r.fallback_preview_url === 'string' && r.fallback_preview_url.trim()) ||
-          '';
-        const previewSrc = rawThumbSrc ? buildFotowePreviewUrl(rawThumbSrc, 320, 62) : null;
-        if (previewSrc) {
+        const rawThumbUrl =
+          typeof r.thumbnail_url === 'string' ? r.thumbnail_url.trim() : '';
+        const rawFallbackUrl =
+          typeof r.fallback_preview_url === 'string' ? r.fallback_preview_url.trim() : '';
+        const primaryThumbSrc = rawThumbUrl || rawFallbackUrl;
+        const previewSrc = primaryThumbSrc
+          ? buildFotowePreviewUrl(primaryThumbSrc, 320, 62)
+          : null;
+
+        const candidates: string[] = [];
+        if (previewSrc) candidates.push(previewSrc);
+        if (rawThumbUrl && !candidates.includes(rawThumbUrl)) {
+          candidates.push(rawThumbUrl);
+        }
+
+        if (candidates.length > 0) {
+          let candIdx = 0;
           const img = document.createElement('img');
           img.loading = 'lazy';
           img.decoding = 'async';
@@ -3589,20 +4330,22 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           if (isGray) {
             img.style.filter = 'grayscale(100%)';
           }
-          let fellBack = false;
-          const triggerFallback = () => {
-            if (fellBack) return;
-            fellBack = true;
-            mountMiniSheetFallback();
+          const tryNextOrFallback = () => {
+            candIdx++;
+            if (candIdx < candidates.length) {
+              img.src = candidates[candIdx];
+            } else {
+              mountMiniSheetFallback();
+            }
           };
-          img.onerror = triggerFallback;
+          img.onerror = tryNextOrFallback;
           img.onload = () => {
-            if (img.naturalWidth === 0) triggerFallback();
+            if (img.naturalWidth === 0) tryNextOrFallback();
           };
-          img.src = previewSrc;
+          img.src = candidates[0];
           illEl.appendChild(img);
           if (img.complete && img.naturalWidth === 0) {
-            triggerFallback();
+            tryNextOrFallback();
           }
         } else {
           mountMiniSheetFallback();
@@ -3615,9 +4358,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         d.tabIndex = 0;
 
         d.innerHTML =
-          (r.can_delete
-            ? '<button type="button" class="b pd" title="Hapus project" aria-label="Hapus project">✕</button>'
-            : '') +
+          '<button type="button" class="b pd pd-more" title="Opsi project" aria-label="Opsi project">⋮</button>' +
           '<div class="ill"></div>' +
           '<div class="tn"></div><div class="td"></div><div class="tf"><span></span><span class="go">Buka →</span></div>';
 
@@ -3627,9 +4368,15 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         }
 
         const cardProjectName = resolveProjectName(r, r.id);
+        const cardFolderId = normalizeFolderId(r.folder_id);
+        const cardFolderName =
+          r.folder_name ||
+          (cardFolderId && foldersList.find((f) => String(f.id) === cardFolderId)?.name) ||
+          '';
         d.querySelector('.tn')!.textContent = cardProjectName;
         d.querySelector('.td')!.textContent =
-          `${r.n} artboard · ${r.photos} foto · Oleh ${r.owner_name || r.owner_email || 'Tim'}`;
+          `${r.n} artboard · ${r.photos} foto · Oleh ${r.owner_name || r.owner_email || 'Tim'}` +
+          (cardFolderName ? ` · ${cardFolderName}` : '');
         const cardColorLabel =
           (r.color_mode || r.colorMode) === 'grayscale' ? 'GRAYSCALE' : 'RGB';
         d.querySelector('.tf span')!.textContent =
@@ -3639,44 +4386,18 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
         d.onkeydown = (e) => {
           if (e.key === 'Enter' && e.target === d) openProject(r.id);
         };
+        d.oncontextmenu = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openProjectContextMenu(r, e.clientX, e.clientY);
+        };
 
-        const delBtn = d.querySelector('.pd') as HTMLButtonElement | null;
-        if (delBtn) {
-          delBtn.onclick = (e) => {
+        const moreBtn = d.querySelector('.pd-more') as HTMLButtonElement | null;
+        if (moreBtn) {
+          moreBtn.onclick = (e) => {
             e.stopPropagation();
-            modal({
-              title: 'Hapus project?',
-              sub: `“${r.name}” beserta semua artboard dan fotonya akan dihapus permanen dari server workspace.`,
-              okLabel: 'Hapus',
-              ok: () => {
-                setHomeBarLoading(true);
-                fotoweApi
-                  .deleteProject(r.id)
-                  .then(() => {
-                    if (disposed) return;
-                    plist = plist.filter((x) => String(x.id) !== String(r.id));
-                    if (proj && String(proj.id) === String(r.id)) {
-                      proj = null;
-                      activeProjectId = 0;
-                      ab = null;
-                      savedSig = null;
-                    }
-                    renderProjects();
-                    toast('Project berhasil dihapus dari semua perangkat.');
-                  })
-                  .catch((err: any) => {
-                    if (!disposed) {
-                      toast(
-                        formatFotoweError(err, 'Gagal menghapus project. Silakan coba lagi.'),
-                        'err'
-                      );
-                    }
-                  })
-                  .finally(() => {
-                    setHomeBarLoading(isLoadingList);
-                  });
-              },
-            });
+            const rectBtn = moreBtn.getBoundingClientRect();
+            openProjectContextMenu(r, rectBtn.right - 224, rectBtn.bottom + 6);
           };
         }
         g.appendChild(d);
@@ -3790,9 +4511,21 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     }
 
     function newProject(def: string) {
+      const defaultFolder =
+        selectedFolderFilter !== 'all' && selectedFolderFilter !== 'none'
+          ? selectedFolderFilter
+          : '';
+      const folderOptionsHtml =
+        `<option value="">Tanpa Folder</option>` +
+        foldersList
+          .map(
+            (f) =>
+              `<option value="${esc(f.id)}"${String(f.id) === defaultFolder ? ' selected' : ''}>${esc(f.name)}</option>`
+          )
+          .join('');
       modal({
         title: 'Project baru',
-        sub: 'Atur nama, ukuran kertas, resolusi, dan mode warna.',
+        sub: 'Atur nama, ukuran kertas, resolusi hingga 800 DPI, kualitas, dan mode warna.',
         okLabel: 'Buat Project',
         body:
           '<div class="lbl" style="margin-top:14px">Nama project</div>' +
@@ -3803,14 +4536,24 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           seg(
             'dpi',
             [
-              ['150', '150'],
-              ['300', '300'],
-              ['600', '600'],
+              ['300', '300 DPI'],
+              ['600', '600 DPI'],
+              ['800', '800 DPI'],
               ['c', 'Custom'],
             ],
             '300'
           ) +
           '<input type="number" id="cd" min="72" max="1200" value="300" placeholder="72–1200" style="margin-top:8px" hidden>' +
+          '<div class="lbl">Preset Kualitas</div>' +
+          seg(
+            'q',
+            [
+              ['low', 'Low'],
+              ['medium', 'Medium'],
+              ['high', 'High'],
+            ],
+            'high'
+          ) +
           '<div class="lbl">Color mode</div>' +
           seg(
             'color',
@@ -3819,7 +4562,9 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               ['grayscale', 'Grayscale'],
             ],
             'rgb'
-          ),
+          ) +
+          '<div class="lbl">Folder</div>' +
+          `<select id="mnFold">${folderOptionsHtml}</select>`,
         onseg: (ov, k, v) => {
           sizeHint(ov, k, v);
           if (k === 'dpi') {
@@ -3837,6 +4582,12 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
           if (!(dpi >= 72 && dpi <= 1200)) return 'DPI custom harus antara 72 dan 1200.';
           if (tooBig(size, dpi))
             return 'Resolusi terlalu tinggi untuk ukuran ini (maks. 120 megapiksel).';
+          const qPreset = (normalizeQualityPreset(sv(ov, 'q')) || 'high') as FotoweQualityPreset;
+          const foldSelVal = ov.querySelector<HTMLSelectElement>('#mnFold')?.value || '';
+          const foldId = foldSelVal ? foldSelVal : null;
+          const foldName = foldId
+            ? foldersList.find((f) => String(f.id) === String(foldId))?.name || null
+            : null;
           const me = getStoredUser();
           ab = null;
           activeProjectId = 0;
@@ -3844,6 +4595,10 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
             id: uid(),
             name: nm,
             dpi,
+            qualityPreset: qPreset,
+            losslessExport: qPreset === 'high',
+            folderId: foldId,
+            folderName: foldName,
             colorMode: sv(ov, 'color') === 'grayscale' ? 'grayscale' : 'rgb',
             active: 0,
             artboards: [newAb('Artboard 1', size, hsz)],
@@ -4247,6 +5002,99 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     $('sv').onclick = () => saveProject(true);
     const shrButton = $('shr');
     if (shrButton) shrButton.onclick = openShareModal;
+    const pjSetBtn = $('pjSet');
+    if (pjSetBtn) {
+      pjSetBtn.onclick = () => {
+        if (!proj) return;
+        const targetSummary =
+          plist.find((x) => String(x.id) === String(proj!.id)) ||
+          buildSummaryFromProj(proj, proj.saved || Date.now());
+        openProjectSettingsModal(targetSummary);
+      };
+    }
+
+    function persistQuickEditorSetting(fields: {
+      dpi?: number;
+      quality_preset?: FotoweQualityPreset;
+      lossless_export?: boolean;
+    }) {
+      if (!proj || !canModify()) return;
+      if (fields.dpi !== undefined) proj.dpi = fields.dpi;
+      if (fields.quality_preset !== undefined) {
+        proj.qualityPreset = fields.quality_preset;
+        proj.losslessExport =
+          fields.lossless_export !== undefined
+            ? fields.lossless_export
+            : fields.quality_preset === 'high';
+      } else if (fields.lossless_export !== undefined) {
+        proj.losslessExport = fields.lossless_export;
+      }
+      ui();
+      renderStrip();
+      const pid = getActiveProjectId(proj);
+      if (pid) {
+        const snapshotProj = proj;
+        fotoweApi
+          .updateProjectSettings(
+            {
+              id: pid,
+              dpi: snapshotProj.dpi,
+              quality_preset: snapshotProj.qualityPreset,
+              lossless_export: snapshotProj.losslessExport,
+            },
+            resolveCurrentUser()
+          )
+          .then((updated) => {
+            if (disposed) return;
+            upsertSummary(updated);
+            if (proj === snapshotProj && savedSig !== null) {
+              savedSig = sig();
+              status();
+            }
+          })
+          .catch(() => {
+            // Keep local quality/DPI ready; Save Project will persist full payload
+          });
+      }
+    }
+
+    const edDpiRow = $('edDpi');
+    if (edDpiRow) {
+      edDpiRow.querySelectorAll<HTMLButtonElement>('[data-dpi]').forEach((btn) => {
+        btn.onclick = () => {
+          if (!proj || !canModify()) return;
+          const nextDpi = Number(btn.dataset.dpi);
+          if (!Number.isFinite(nextDpi) || nextDpi <= 0) return;
+          if (tooBig(ab?.t || '4R', nextDpi)) {
+            toast('Resolusi terlalu tinggi untuk ukuran kertas ini.', 'err');
+            return;
+          }
+          persistQuickEditorSetting({ dpi: nextDpi });
+          toast(`Resolusi diatur ke ${nextDpi} DPI.`);
+        };
+      });
+    }
+
+    const edQualRow = $('edQual');
+    if (edQualRow) {
+      edQualRow.querySelectorAll<HTMLButtonElement>('[data-q]').forEach((btn) => {
+        btn.onclick = () => {
+          if (!proj || !canModify()) return;
+          const q = normalizeQualityPreset(btn.dataset.q);
+          if (!q) return;
+          const lossless = q === 'high';
+          persistQuickEditorSetting({ quality_preset: q, lossless_export: lossless });
+          toast(
+            q === 'high'
+              ? 'Kualitas High (PNG Lossless) aktif.'
+              : q === 'medium'
+              ? 'Kualitas Medium aktif.'
+              : 'Kualitas Low (ukuran ringan) aktif.'
+          );
+        };
+      });
+    }
+
     const pjRefreshBtn = $('pjRef');
     if (pjRefreshBtn) pjRefreshBtn.onclick = () => refreshList({ silent: false, forceRefresh: true });
     const pjSaveAllBtn = $('pjSaveAll');
@@ -4398,6 +5246,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
     function route() {
       if (disposed) return;
       if (!/^\/aplikasi\/fotowe/i.test(window.location.pathname)) return;
+      closeContextMenu();
       const exportFocus = isExportHash();
       if (isEditorHash() && proj) {
         if (st.a >= cur().n) st.a = 0;
@@ -4564,6 +5413,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
 
     return () => {
       disposed = true;
+      closeContextMenu();
       if (pollIntervalId) window.clearInterval(pollIntervalId);
       if (raf) cancelAnimationFrame(raf);
       activeTimers.forEach((id) => window.clearTimeout(id));
@@ -4686,6 +5536,7 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               <i />
             </div>
             <div id="pjState" className="td" style={{ marginBottom: 10 }} hidden />
+            <div id="pjFolders" className="pj-folders" />
             <div className="grid" id="pl" />
           </div>
           <div className="lbl" style={{ marginTop: 0 }}>
@@ -4773,6 +5624,29 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
                 </button>
                 <span />
               </div>
+              <div className="lbl">Resolusi &amp; Kualitas</div>
+              <div className="row row-compact" id="edDpi">
+                <button type="button" className="b" data-dpi="300">
+                  300 DPI
+                </button>
+                <button type="button" className="b" data-dpi="600">
+                  600 DPI
+                </button>
+                <button type="button" className="b" data-dpi="800">
+                  800 DPI
+                </button>
+              </div>
+              <div className="row row-compact" id="edQual" style={{ marginTop: 8 }}>
+                <button type="button" className="b" data-q="low">
+                  Low
+                </button>
+                <button type="button" className="b" data-q="medium">
+                  Medium
+                </button>
+                <button type="button" className="b" data-q="high">
+                  High
+                </button>
+              </div>
               <div className="lbl">Export</div>
               <div className="row">
                 <button type="button" className="pill" id="dl">
@@ -4789,6 +5663,14 @@ export const FotoweFullscreenView: React.FC<FotoweFullscreenViewProps> = ({
               <div className="row" style={{ alignItems: 'center' }}>
                 <button type="button" className="b" id="sv" title="Ctrl + S">
                   Save Project
+                </button>
+                <button
+                  type="button"
+                  className="b"
+                  id="pjSet"
+                  title="Setting Kualitas, DPI & Folder"
+                >
+                  Setting
                 </button>
                 <button type="button" className="b" id="shr" title="Kelola izin editor" hidden>
                   Izin Akses
