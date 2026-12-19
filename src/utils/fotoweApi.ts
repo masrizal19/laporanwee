@@ -2535,6 +2535,7 @@ export const fotoweApi = {
     const { json } = await fetchJsonWithFallback(
       [
         `${FOTOWE_API_BASE}/projects/settings.php?${identityQuery}`,
+        `${FOTOWE_API_BASE}/projects/access.php?op=update&${identityQuery}`,
       ],
       () => ({
         method: 'POST',
@@ -2550,7 +2551,40 @@ export const fotoweApi = {
       ...(typeof rawProj === 'object' && rawProj ? rawProj : {}),
       id: pickValidProjectId(rawProj?.id, rawProj?.project_id, wireId),
     };
-    return normalizeProjectSummary(mergedRaw, json, userOverride);
+    const summary = normalizeProjectSummary(mergedRaw, json, userOverride);
+
+    // Ensure explicitly saved settings are preserved even if server echoes partial/default fields
+    if (payloadObj.name) {
+      summary.name = payloadObj.name;
+    }
+    if (payloadObj.dpi !== undefined) {
+      summary.dpi = payloadObj.dpi;
+    }
+    if (normalizedQuality) {
+      summary.quality_preset = normalizedQuality;
+      summary.qualityPreset = normalizedQuality;
+    }
+    if (params.lossless_export !== undefined) {
+      const losslessBool = Boolean(params.lossless_export);
+      summary.lossless_export = losslessBool;
+      summary.losslessExport = losslessBool;
+    }
+    if (normalizedColor) {
+      summary.color = normalizedColor;
+      summary.colorMode = normalizedColor;
+      summary.color_mode = normalizedColor;
+    }
+    if (params.folder_id !== undefined) {
+      const explicitFolderId = normalizeFolderId(params.folder_id);
+      summary.folder_id = explicitFolderId;
+      summary.folderId = explicitFolderId;
+      if (!explicitFolderId) {
+        summary.folder_name = null;
+        summary.folderName = null;
+      }
+    }
+
+    return summary;
   },
 
   async batchDeleteProjects(
